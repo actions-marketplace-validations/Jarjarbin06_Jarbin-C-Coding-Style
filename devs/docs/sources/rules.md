@@ -4,7 +4,7 @@ Code:    sources/rules/
 Plans:   devs/plans/03-rule-system.md, devs/plans/01-core-architecture.md, devs/plans/15-explanations.md,
          devs/plans/17-terminal-ui.md, devs/plans/20-language-frontends.md, devs/plans/21-extension-registries.md,
          devs/plans/22-rulesets.md, devs/plans/ui/06-rules-and-explain.md, devs/plans/18-addon-system.md
-Checked: 2026-12-11
+Checked: 2026-12-12
 
 Rule definitions: the rulesets, the `.ini` rule format, its loader, the rule catalog, the check primitives that rules
 run, and the JSON views and validation of rules shared by `jccs rule` and `jccs ui`.
@@ -23,7 +23,7 @@ Dependencies today:
 | `diagnostics`              | not imported: primitives return `Finding`, the engine builds diagnostics                      |
 | `enums`, `errors`, `utils` | `sources/enums.py`, `sources/errors/config.py`, `usage.py`, `sources/utils/globs.py`          |
 | `constants`                | `sources/constants.py` (`BUILTIN_RULES_DIRECTORY`, `RESERVED_KINDS`, `RULE_KEY_SCHEMAS`, ...) |
-| -                          | `sources/registries/registry.py` (`Registry`, `VANILLA_PACKAGE`), `sources/languages/`        |
+| -                          | `sources/registries/registry.py` (`Registry`), `BUILTIN_PACKAGE`, `sources/languages/`        |
 
 - MUST NOT import `outputs`, `cli`, `subcommands`, nor the fixer code of `fixers`. Only `validation.py` imports
   `engine` (`sources/engine/examples.py:run_rule_examples`, section 4.8).
@@ -35,19 +35,19 @@ Dependencies today:
 
 ## 2. Files
 
-| File             | Holds                                                                                           |
-|------------------|-------------------------------------------------------------------------------------------------|
-| `arguments.py`   | `ArgumentSpec` (typed rule arguments, coercion), `TemplateValue`, reference helpers             |
-| `rulesets.py`    | `Ruleset`, `StandardInfo`, `RulesetRegistry`, `RulesetSelection`, `parse_ruleset_values`        |
-| `definition.py`  | `RuleDefinition`, `CheckDefinition`, `Selection`, `ExampleDefinition`, `EpitechInfo`            |
-| `loader.py`      | `RuleFileReader` (schema 2 to 4 reader), `load_rule_file`, `load_rule_text`, `bind_parameters`  |
-| `catalog.py`     | `RuleCatalog` (load, ID/code lookup, selector resolution), `rule_in_scope`, `matches_keyword`   |
-| `template.py`    | `RULE_SKELETON`, `render_rule_skeleton` (used by `jccs rule --create`)                          |
-| `payload.py`     | `RuleState`, `rule_object`, `render_rules_json`, `render_rule_json`, `argument_text`            |
-| `validation.py`  | `RuleValidation`, `validate_rule_file`, `validate_rule_text`, `run_validation_examples`         |
-| `data/verbs.txt` | English verbs, word set of `jccs:epitech/functions/naming_functions` (`C-F2`)                   |
+| File             | Holds                                                                                                   |
+|------------------|---------------------------------------------------------------------------------------------------------|
+| `arguments.py`   | `ArgumentSpec` (typed rule arguments, coercion), `TemplateValue`, reference helpers                     |
+| `rulesets.py`    | `Ruleset`, `StandardInfo`, `RulesetRegistry`, `RulesetSelection`, `parse_ruleset_values`                |
+| `definition.py`  | `RuleDefinition`, `CheckDefinition`, `Selection`, `ExampleDefinition`, `EpitechInfo`                    |
+| `loader.py`      | `RuleFileReader` (schema 2 to 4 reader), `load_rule_file`, `load_rule_text`, `bind_parameters`          |
+| `catalog.py`     | `RuleCatalog` (load, ID/code lookup, selector resolution), `rule_in_scope`, `matches_keyword`           |
+| `template.py`    | `render_rule_skeleton` (skeleton: `sources/constants.py:RULE_SKELETON`) (used by `jccs rule --create`)  |
+| `payload.py`     | `RuleState`, `rule_object`, `render_rules_json`, `render_rule_json`, `argument_text`                    |
+| `validation.py`  | `RuleValidation`, `validate_rule_file`, `validate_rule_text`, `run_validation_examples`                 |
+| `data/verbs.txt` | English verbs, word set of `jccs:epitech/functions/naming_functions` (`C-F2`)                           |
 | `primitives/`    | Base class, `CheckRun`, `Finding`, `PRIMITIVE_REGISTRY`, every primitive, `node_fields`, `generic` (§5) |
-| `sets/<set>/`    | Built-in rulesets: `ruleset.ini` and one folder per category (section 6)                        |
+| `sets/<set>/`    | Built-in rulesets: `ruleset.ini` and one folder per category (section 6)                                |
 
 ## 3. Data flow
 
@@ -55,7 +55,8 @@ Dependencies today:
 sources/rules/sets/<set>/ruleset.ini
   -> rules/rulesets.py:load_ruleset               Ruleset (package jccs), RulesetRegistry
 sources/rules/sets/<set>/<category>/<name>.ini      (and custom rule directories, package project)
-  -> rules/catalog.py:RuleCatalog.load            built-in sets loaded once per process (_builtin_rules)
+  -> rules/catalog.py:RuleCatalog.load            built-in sets loaded once per process (_builtin_rules),
+                                                  unchanged addon rule files once per process (_addon_rule)
   -> rules/loader.py:load_rule_file -> RuleFileReader.read     qualified ID from package and set
        configs/ini.py:parse_ini                  strict INI, code lines with "|"
        rules/arguments.py:ArgumentSpec.coerce    argument defaults
@@ -99,7 +100,7 @@ schema value is refused with the list of readable schemas. Every built-in rule f
 | `[example:<id>]`             | `kind` (good or bad), `expect` (path:line:column:check)                                                             |
 | `[example:<id>:file:<path>]` | `code` (code lines prefixed with `\|`) or `fixture` (byte-exact file)                                               |
 
-Allowed keys are listed in `sources/rules/loader.py:RULE_KEYS`, `EPITECH_KEYS`, `ARGUMENT_KEYS`,
+Allowed keys are listed in `sources/constants.py:RULE_KEYS`, `EPITECH_KEYS`, `ARGUMENT_KEYS`,
 `CHECK_GENERIC_KEYS`, `WHERE_KEYS`, `EXAMPLE_KEYS`, `EXAMPLE_FILE_KEYS`. Every other key is an error with a
 suggestion (`sources/rules/loader.py:_suggest`). The full field reference is plan 03 §5.
 
@@ -168,7 +169,7 @@ them through, so `kind = <addon>:<name>`, `fix.kind = <addon>:<fixer>`, an addon
 - a manual check whose kind is not `manual_review`;
 - `fix` without `fix.kind`, or a `fix.kind` the fixer-name registry does not resolve (with a suggestion), or whose
   fixer does not accept the rule's language (`Fixer jccs:fix_spacing does not support language make.`, REG-11:
-  `RuleFileReader.fixer_languages`, from `sources/fixers/names.py:VANILLA_FIXER_LANGUAGES` or
+  `RuleFileReader.fixer_languages`, from `sources/constants.py:VANILLA_FIXER_LANGUAGES` or
   `AddonSet.fixer_languages`);
 - `fix = safe` in a rule of a language whose frontend has no `Verifier` (Make, plan 20 LANG-09);
 - a `stable` rule without at least one good and one bad example.
@@ -226,7 +227,12 @@ and returns the problems as (message, hint).
 `sources/rules/catalog.py:RuleCatalog.load` loads the rules of every built-in set (once per process,
 `_builtin_rules`, `lru_cache`) and the custom rule directories given to it. With `addons=` (an `AddonSet`), it also
 loads the rulesets of every addon (`AddonSet.ruleset_folders`, package `<addon>`) and keeps the set as
-`RuleCatalog.addons`. When the set is disabled or has skipped addons, a custom rule refused only because it needs a
+`RuleCatalog.addons`. An addon rule file is read once per process while it stays the same (`_addon_rule`, plan 26
+SPEED-05): `_ADDON_RULES` keeps its rule by path with the key (mtime_ns, size, inode, folder, addon, ruleset, language,
+names and versions of the loaded addons); a file that fails is never kept. `jccs watch` and `jccs ui` load the catalog
+on every check: measured on `.bench/corpus-s1`, a warm one-file run went from about 120 ms (80 ms of configuration, 60
+ms of it for the 217 addon rule files) to about 40 ms. Custom rule files are read on every load: they may name word
+files or fixtures edited between two checks. When the set is disabled or has skipped addons, a custom rule refused only because it needs a
 missing language, file kind or qualified primitive or fixer (`_needs_missing_addon`) is left out and listed in
 `RuleCatalog.left_out` (its selectors are then ignored by `build_plan`); `check` warns
 `custom rule <id> needs an addon that is not loaded; left out`. The constructor refuses:
@@ -482,9 +488,16 @@ The hooks of `Primitive` that make it work, read by `sources/rules/loader.py:Rul
 | `check_vocabulary(check, parameters, language, vocabulary)` | `where.node` and contexts in the vocabulary | Validation run after `bind_parameters` for every language with tokens, C included (`count:<kind>` of `node_metric`, virtual fields of `node_forbid`) |
 
 `generic.py` holds what they share: `expand_nodes` and `expand_tokens` (a name to the kinds of the language through
-`Vocabulary.node_kinds_of` / `token_kinds_of`), `walk_nodes` (source order, with ancestors), `node_name` (`name`
-attribute, `name` or `name_token` field), `name_token`, `token_contexts`, `node_contexts` (ancestor kinds that the
-vocabulary lists as contexts), `node_selected` (`where.*` on a generic node) and `node_finding`.
+`Vocabulary.node_kinds_of` / `token_kinds_of`), `walk_nodes` (source order, with ancestors), `nodes_of_kinds` (the
+nodes of some kinds of a unit's tree, from one walk per unit grouped by kind), `node_name` (`name` attribute, `name`
+or `name_token` field), `name_token`, `token_contexts`, `node_contexts` (ancestor kinds that the vocabulary lists as
+contexts), `node_selected` (`where.*` on a generic node) and `node_finding`.
+
+`nodes_of_kinds` keeps its walk in the unit's `memo` dict when the unit has one (it dies with the unit), else in one
+slot of `ProjectContext._memo` that holds the last tree walked (plan 26, SPEED-01). `manual_review` reads it.
+
+LIMIT: the project slot keeps one tree; a run that interleaves files check by check walks each tree again (same
+result, no gain).
 
 On a language other than C the loader keeps the names as written (strings): `where.node = loop` stays `loop` and the
 primitive expands it per unit. For C nothing changes: the C enums are read and validated as before, and
@@ -571,6 +584,11 @@ INVARIANT: a primitive reads files other than those of its `CheckRun` only throu
 LIMIT:     `rules/loader.py` imports `configs/ini.py`, which plan 01 forbids (`rules` MUST NOT depend on `configs`).
 LIMIT:     `rules/validation.py` imports `engine` and `configs` (`run_rule_examples`, `read_rule_file`), which plan 01
 forbids; no other module of `rules` imports `engine`.
+INVARIANT: a catalog loaded again in the same process equals a fresh one: an edited addon rule file or another set of
+addons loads its rules again, custom rules are always read (`JT_RULES_JCCS_Catalog:JT_catalog_addon_rules_kept`).
+LIMIT:     an addon rule file rewritten with the same size within the timestamp granularity of its file system keeps
+its old rule until the process ends; a word file or fixture of an addon rule is not part of the key (addon files are
+treated as fixed for the life of the process, like its Python modules).
 INVARIANT: `Validate a file` of `jccs ui` gives the result of `rule --validate`, both through `validate_rule_file`
 (`JT_UI_JCCS_Rules:JT_rules_import_export_validate`).
 INVARIANT: the JSON copies of the Rules tab equal the output of `rule --list --json` and `--show --json`

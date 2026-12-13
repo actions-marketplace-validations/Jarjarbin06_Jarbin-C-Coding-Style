@@ -8,24 +8,34 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from sources.constants import BUILTIN_RULES_DIRECTORY, DEFAULT_CUSTOM_PREFIX, IDENTIFIER_PATTERN, MIGRATION_GUIDE, PROJECT_PACKAGE, RULESET_FILE_NAME
+from sources.constants import (
+    ANY_RULE,
+    BUILTIN_RULES_DIRECTORY,
+    DEFAULT_CUSTOM_PREFIX,
+    GLOB_CHARACTERS,
+    IDENTIFIER_PATTERN,
+    MIGRATION_GUIDE,
+    PACKAGE_SEPARATOR,
+    PROJECT_PACKAGE,
+    RULESET_FILE_NAME,
+)
 from sources.errors.base import error_message
 from sources.errors.config import BareRuleIdError, RuleDefinitionError, UnknownSelectorError
 from sources.rules.definition import RuleDefinition
 from sources.rules.loader import load_rule_file
-from sources.rules.rulesets import PACKAGE_SEPARATOR, Ruleset, RulesetRegistry, RulesetSelection, builtin_rulesets, load_ruleset
+from sources.rules.rulesets import Ruleset, RulesetRegistry, RulesetSelection, builtin_rulesets, load_ruleset
 
-
-# Selector matching every rule of the selected sets, and the custom rules (plan 22, section 4.3).
-ALL_RULES_SELECTOR: str = "*"
 
 # Prefix of the selector of every selected rule of one language (`language:make`, plan 21 REG-10).
 LANGUAGE_SELECTOR: str = "language"
 
-# Characters that make a code selector a pattern (`C-F*`).
-CODE_PATTERN_CHARACTERS: frozenset[str] = frozenset("*?[")
+# Rules of the addon ruleset files already loaded by this process, by file: (key, rule), where the key is the stat
+# of the file (mtime_ns, size, inode), its folder, ruleset and language, and the addons of the run with their versions
+# (plan 26, SPEED-05). `jccs watch` and `jccs ui` run several checks per process; each would read and validate every
+# addon rule file again. Custom rule files are never kept: they may name word files or fixtures edited between runs.
+_ADDON_RULES: dict[str, tuple[tuple[Any, ...], RuleDefinition]] = {}
 
-__all__ = ["ALL_RULES_SELECTOR", "BUILTIN_RULES_DIRECTORY", "RuleCatalog", "SelectedRule", "matches_keyword", "rule_in_scope"]
+__all__ = ["BUILTIN_RULES_DIRECTORY", "RuleCatalog", "SelectedRule", "matches_keyword", "rule_in_scope"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +93,52 @@ def _builtin_rules() -> tuple[tuple[Ruleset, ...], tuple[RuleDefinition, ...]]:
             for path in _rule_files(ruleset.directory)
         )
     return sets, tuple(rules)
+
+
+def _addon_rule(path: Path, folder: Path, package: str, ruleset: Ruleset, addons: Any) -> RuleDefinition:
+    """
+        Rule of an addon ruleset file, loaded once per process while the file and the addons of the run stay the same
+        (`_ADDON_RULES`); a file that fails to load is never kept.
+
+        Parameters
+        ----------
+        path : Path
+            The rule file.
+        folder : Path
+            The ruleset folder of the addon.
+        package : str
+            Name of the addon.
+        ruleset : Ruleset
+            The ruleset of the folder.
+        addons : Any
+            `AddonSet` of the run.
+
+        Returns
+        ----------
+        RuleDefinition
+            The rule.
+
+        Raises
+        ----------
+        RuleDefinitionError
+            The file is misplaced, unreadable or invalid.
+        IniSyntaxError
+            The file breaks the INI dialect.
+    """
+    try:
+        stat: Any = path.stat()
+    except OSError:
+        stat = None
+    key: tuple[Any, ...] | None = None
+    if stat is not None:
+        key = (stat.st_mtime_ns, stat.st_size, stat.st_ino, str(folder), package, ruleset.name, ruleset.language, tuple(sorted(addons.versions.items())))
+        kept: tuple[tuple[Any, ...], RuleDefinition] | None = _ADDON_RULES.get(str(path))
+        if kept is not None and kept[0] == key:
+            return kept[1]
+    rule: RuleDefinition = load_rule_file(path, folder, builtin=False, package=package, ruleset=ruleset.name, language=ruleset.language, addons=addons)
+    if key is not None:
+        _ADDON_RULES[str(path)] = (key, rule)
+    return rule
 
 
 def rule_in_scope(rule: RuleDefinition, selection: RulesetSelection) -> bool:
@@ -299,10 +355,7 @@ class RuleCatalog:
             for addon, folder in addons.ruleset_folders():
                 ruleset: Ruleset = load_ruleset(folder, addon.name, languages)
                 all_sets.append(ruleset)
-                rules.extend(
-                    load_rule_file(path, folder, builtin=False, package=addon.name, ruleset=ruleset.name, language=ruleset.language, addons=addons)
-                    for path in _rule_files(folder) if path.name != RULESET_FILE_NAME
-                )
+                rules.extend(_addon_rule(path, folder, addon.name, ruleset, addons) for path in _rule_files(folder) if path.name != RULESET_FILE_NAME)
         lenient: bool = addons is not None and bool(addons.disabled or addons.skipped)
         left_out: list[str] = []
         for directory in custom_directories:
@@ -515,11 +568,11 @@ class RuleCatalog:
                 The rules, or None when the text is not a group selector.
         """
         rules: list[RuleDefinition] = [rule for rule in self.rules.values() if rule.package == package]
-        if rest == ALL_RULES_SELECTOR:
+        if rest == ANY_RULE:
             chosen: RulesetSelection = selection or self.selection()
             return [rule for rule in rules if rule_in_scope(rule, chosen)]
         parts: list[str] = rest.split("/")
-        wildcard: bool = parts[-1] == ALL_RULES_SELECTOR
+        wildcard: bool = parts[-1] == ANY_RULE
         if wildcard:
             parts = parts[:-1]
         if package == PROJECT_PACKAGE:
@@ -561,7 +614,7 @@ class RuleCatalog:
                 The selector matches nothing.
         """
         text: str = selector.strip()
-        if text == ALL_RULES_SELECTOR:
+        if text == ANY_RULE:
             return tuple(SelectedRule(rule.id) for rule in self.in_scope(selection))
         head, separator, rest = text.partition(PACKAGE_SEPARATOR)
         if separator and head == LANGUAGE_SELECTOR:
@@ -579,7 +632,7 @@ class RuleCatalog:
                 return tuple(SelectedRule(rule.id) for rule in group)
             name, _, check = rest.rpartition(":") if rest.count(":") else (rest, "", "")
             return self._one(f"{head}{PACKAGE_SEPARATOR}{name}", check, selector, source)
-        if CODE_PATTERN_CHARACTERS & set(text) and ":" not in text:
+        if GLOB_CHARACTERS & set(text) and ":" not in text:
             matched: list[str] = sorted({rule_id for code, ids in self._selectors.items() if fnmatch.fnmatchcase(code, text) for rule_id in ids})
             if matched:
                 return tuple(SelectedRule(rule_id) for rule_id in matched)

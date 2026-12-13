@@ -16,6 +16,7 @@ This page shows how the cache works on your machine, how to control it, and how 
 - [What makes a file analysed again](#what-makes-a-file-analysed-again)
 - [Read-only or damaged cache](#read-only-or-damaged-cache)
 - [How much time it saves](#how-much-time-it-saves)
+- [Run on several cores](#run-on-several-cores)
 - [See also](#see-also)
 
 ## Before you start
@@ -76,7 +77,7 @@ For one run, add `--no-cache`. **JCCS** analyses every file, and neither reads n
 jccs check --no-cache
 ```
 
-For the whole project, set `cache = false` in the `[jccs]` section of `.JCCS/.jccs.ini`:
+For the whole project, set `cache = false` in the `[jccs]` section of `.JCCS/jccs.ini`:
 
 ```ini
 [jccs]
@@ -194,6 +195,54 @@ project of 300 small `.c` files and one header, with the default rules:
 A cold run costs a little more than `--no-cache`, because it writes the cache. Adding or removing a `typedef` name
 makes every file analysed again. To measure your own project, compare `jccs check --super-verbose` with and without
 `--no-cache`: the trace adds the time of each phase (`jccs: debug: phase analyze: 71.4 ms`).
+
+Before a check that may last 10 seconds or more, `jccs check` prints an estimate on stderr; files in the cache count as
+fast in it. See [Check may take a while](../troubleshooting.md#check-may-take-a-while).
+
+## Run on several cores
+
+Since 3.3.0, `jccs check` and `jccs watch` check the files in several worker processes. The
+[`--parallel`](../reference/cli/check.md#--parallel) flag (`-p`) sets how many:
+
+| Value                 | Workers                                                     |
+|-----------------------|-------------------------------------------------------------|
+| No flag, or `auto`    | One per CPU the process may use; one process for small runs |
+| `1`                   | One process: the files are checked one after the other      |
+| `<n>`                 | `<n>` workers, even for a small run or above the CPU count  |
+
+- **Small runs:** with `auto`, a run forecast under 2 seconds, or with fewer than 50 files of a checked language, runs
+  in one process. Starting the workers would cost more than it saves.
+- **Same results:** the diagnostics, their order, the fingerprints, the reports and the exit code do not depend on the
+  number of workers. Only the time changes.
+- **With the cache:** only the files that are not in the cache go to the workers.
+- **`--stdin`:** the buffer is always checked in one process.
+
+The `-V` trace and the run log in `.JCCS/logs/` give the number of workers used:
+
+```bash
+jccs check -V -p 4
+```
+
+```text
+...
+jccs: info: cache: 0/6 file(s) from cache (/home/user/project/.JCCS/cache)
+jccs: info: workers: 4
+jccs: info: outcome: 0 finding(s) >= minor within max_errors 0
+```
+
+Without `-p`, the same six files give `workers: 1`: the run is small.
+
+To compare timings between runs or machines, check in one process:
+
+```bash
+jccs check -p 1
+```
+
+`--parallel 0` or a value that is not a number stops with exit code `2`:
+
+```text
+jccs: error: Invalid value '0' for <n> of '--parallel': expected a number >= 1 or auto
+```
 
 ## See also
 

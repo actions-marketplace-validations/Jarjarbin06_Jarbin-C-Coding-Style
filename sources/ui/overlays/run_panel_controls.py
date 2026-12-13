@@ -1,4 +1,5 @@
-from sources.ui.controls import CONSOLE_ONLY, Control
+from sources.constants import CONSOLE_ONLY
+from sources.ui.controls import Control
 
 
 # `check` flags of the run panel (ui/00 section 4.2, ui/04 section 11) and the console-only ones (UIC-07).
@@ -20,7 +21,7 @@ CONTROLS: tuple[Control, ...] = (
     Control("check", "max_errors", "run_panel.outcome", "Outcome: Max errors"),
     Control("check", "changed_only", "run_panel.scope", "Scope: Changed since <ref>, ref picker with :staged"),
     Control("check", "baseline", "run_panel.advanced.disabled", "Advanced: Baseline, shown disabled (not available yet)"),
-    Control("check", "parallel", "run_panel.advanced.disabled", "Advanced: Parallel workers, shown disabled (not available yet)"),
+    Control("check", "parallel", "run_panel.advanced.parallel", "Advanced: Parallel workers, auto or a number >= 1 (-p, --parallel)"),
     Control("check", "timeout", "run_panel.advanced.disabled", "Advanced: Timeout, shown disabled (not available yet)"),
     Control("check", "cache", "run_panel.advanced.cache", "Advanced: Cache Directory"),
     Control("check", "no_cache", "run_panel.advanced.cache", "Advanced: Cache Off"),

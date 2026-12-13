@@ -445,7 +445,8 @@ class Language:
             tuple[Any, ...]
                 The KindSpec objects.
         """
-        from sources.languages.kinds import GLOB_STRENGTH, NAME_STRENGTH, SHEBANG_STRENGTH, Claim, KindSpec
+        from sources.constants import GLOB_STRENGTH, NAME_STRENGTH, SHEBANG_STRENGTH
+        from sources.languages.kinds import Claim, KindSpec
 
         specs: list[Any] = []
         for position, (kind, patterns) in enumerate(self.kinds.items()):
@@ -462,7 +463,7 @@ class Language:
 @dataclass(frozen=True)
 class ConfigKey:
     """
-        One key of the `[addon:<name>]` section of `.jccs.ini` (plan 18, section 7.3), typed like a rule argument.
+        One key of the `[addon:<name>]` section of `jccs.ini` (plan 18, section 7.3), typed like a rule argument.
         (dataclass)
 
         Attributes

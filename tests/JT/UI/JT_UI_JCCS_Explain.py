@@ -23,7 +23,7 @@ def _project(directory: str, settings: str = PROJECT_SETTINGS) -> Path:
         directory : str
             Temporary directory.
         settings : str
-            Text of `.jccs.ini`.
+            Text of `jccs.ini`.
 
         Returns
         ----------
@@ -31,7 +31,7 @@ def _project(directory: str, settings: str = PROJECT_SETTINGS) -> Path:
             The root.
     """
     root: Path = make_project(Path(directory) / "demo", {"src/main.c": CLEAN_SOURCE})
-    (root / ".JCCS" / ".jccs.ini").write_text(settings, encoding="utf-8")
+    (root / ".JCCS" / "jccs.ini").write_text(settings, encoding="utf-8")
     return root
 
 
@@ -120,6 +120,7 @@ def JT_explain_examples_modes() -> None:
                 argvs.append(" ".join(app.jobs.jobs[-1].argv))
             return argvs
         argvs: list[str] = run_pilot(app, scenario)
+        Assertion.eq(len(copies), 3, f"c did not copy the JSON of every mode: {copies}")
         for copied, flag in zip(copies, ([], ["--examples"], ["--no-examples"])):
             _, out, _ = run_main(["explain", "C-L3", "-r", str(root), "--json", *flag], root)
             Assertion.eq(json.loads(copied), json.loads(out), f"JSON of mode {flag}")
@@ -234,7 +235,7 @@ def JT_explain_disable_goes_through_diff() -> None:
 
     with temporary_global() as env, tempfile.TemporaryDirectory() as directory:
         root: Path = _project(directory, "")
-        config: Path = root / ".JCCS" / ".jccs.ini"
+        config: Path = root / ".JCCS" / "jccs.ini"
         app: Any = make_app(env, root)
 
         async def scenario(app: Any, pilot: Any) -> tuple[bool, str, str]:

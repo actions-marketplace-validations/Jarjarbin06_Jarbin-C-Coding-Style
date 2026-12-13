@@ -1,9 +1,10 @@
 from enum import Enum
 from typing import Any
 
-from sources.constants import CATEGORY_PAGES
-from sources.docs.markdown import BREADCRUMB_SEPARATOR, LINE_WIDTH, GenerationError, Page, code, fenced, page, table, wrap
+from sources.constants import BREADCRUMB_SEPARATOR, CATEGORY_PAGES, DOCS_LINE_WIDTH
+from sources.docs.markdown import Page, code, fenced, page, table, wrap
 from sources.enums import Detection, ExampleKind, FixApplicability, RuleStatus
+from sources.errors.internal import GenerationError
 from sources.explain.links import category_page, heading_anchor as anchor, rule_heading, rule_order
 from sources.rules.arguments import ArgumentSpec
 from sources.rules.catalog import RuleCatalog
@@ -324,7 +325,7 @@ def category_page_content(catalog: RuleCatalog, ruleset: Ruleset, category: str)
         (title, None),
     ]
     # A long category title would push the breadcrumb past the line width: the "Reference" crumb is dropped then.
-    if len(BREADCRUMB_SEPARATOR.join(f"[{label}]({link})" if link else label for label, link in breadcrumb)) > LINE_WIDTH:
+    if len(BREADCRUMB_SEPARATOR.join(f"[{label}]({link})" if link else label for label, link in breadcrumb)) > DOCS_LINE_WIDTH:
         breadcrumb = [crumb for crumb in breadcrumb if crumb != ("Reference", None)]
     see_also: list[tuple[str, str, str]] = [
         (ruleset.title, "README.md", "every rule of the ruleset in one table"),
@@ -413,7 +414,7 @@ def ruleset_index(catalog: RuleCatalog, ruleset: Ruleset) -> Page:
     ]
     selecting: list[str] = wrap(
         f"Select this ruleset for one run with `jccs check --ruleset {ruleset.name}`, or for the project with "
-        f"`[rulesets] {ruleset.language} = {ruleset.name}` in `.JCCS/.jccs.ini`."
+        f"`[rulesets] {ruleset.language} = {ruleset.name}` in `.JCCS/jccs.ini`."
         + (" It is the default ruleset of its language." if ruleset.default else "")
     )
     sections: list[tuple[str, list[str]]] = [
@@ -466,7 +467,7 @@ def rules_index(catalog: RuleCatalog) -> Page:
         "`project:<category>/<name>`."
     )
     tuning: list[str] = wrap(
-        "Each language uses one ruleset per run: the one of `--ruleset`, else `[rulesets]` of `.JCCS/.jccs.ini`, else "
+        "Each language uses one ruleset per run: the one of `--ruleset`, else `[rulesets]` of `.JCCS/jccs.ini`, else "
         "the default ruleset of the language. Change an argument for one run with "
         "`jccs check --override <rule> <arg> <value>`, or keep the change with `jccs rule --set <rule> <arg> <value>`, "
         "where `<rule>` is a code or a qualified ID. `jccs rule --list` prints the rules of the running version, "

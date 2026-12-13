@@ -3,6 +3,101 @@
 Every notable change to **JCCS** (Jarbin C Coding Style). Versions follow [Semantic Versioning](https://semver.org).
 `jccs update --notes` prints the section of a version from this file.
 
+## [Unreleased]
+
+## [3.3.0] - 2026-12-12
+
+Addon API: 1.0
+
+### Added
+
+- `--parallel` (`-p`) of `jccs check` and `jccs watch`: the files are checked in several worker processes, `auto` by
+  default (one per usable CPU, one process for small runs); `-p 1` checks in one process. The report does not depend
+  on the number of workers; the run log records it.
+- `jccs ui`: the **Parallel workers** field of the Run panel (Advanced section) is now available: `auto` by default or
+  a number of workers, saved with the run settings and presets; it does not mark the result stale.
+- `jccs ui` checks use the worker processes too: the UI starts their server before it draws, so a check never forks
+  the running UI. When the server cannot start, the checks run in one process and the UI says so at start.
+- Shell completion completes or describes every flag value: `auto` and 1 to the CPU count for `--parallel`, the fix
+  journals for `--rollback`, `:staged`, branches and tags for `--changed-only`, the rule arguments and their enum
+  values for `check -S` and `rule --set`, the categories for `rule --category`, the test groups for `--filter`,
+  durations and today's date for `history --since`, the released versions for `update --pin` (fetched in 2 s at most,
+  cached 10 minutes); Zsh shows the requirement of the other values (`-- number >= 0 --`), fish adds it to the flag
+  description.
+
+### Changed
+
+- `--min-severity` of `check` and `watch` (and the minimum severity of `jccs ui` and `jccs stats`) now hides every
+  result below it, including the results that count toward failure: before, the minimum dropped to `--fail-on`. The
+  verdict and the exit code do not change, and the summary line names the hidden results that count:
+  `Hidden: 26 below major (19 counted)`.
+- `jccs check` is several times faster on large projects, with the same report: on the JCCS repository (1642 files,
+  `python:pep8`) a cold check takes 23 s in one process and 7 s with `--parallel auto` on 12 CPUs, against 129 s in
+  3.2.0; on 480 C++ files, 5 s and 3 s against 12 min.
+- `jccs check` uses about half the memory on large projects: the analysis of a file is freed once its checks ran.
+- `jccs watch` and `jccs ui` start each check faster: addon rule files that did not change are read once per session.
+
+### Fixed
+
+- The result cache now follows the cross-file dependencies declared by addons (a C++ header change re-checks the files
+  that include it).
+- The `Checking` progress of `jccs check` and `jccs ui` counts the files of the checked languages only, the same files
+  as the long-check warning (`Checking 50/692 files` instead of `Checking 50/1641 files`); other files, such as
+  Markdown, are still checked, without counting.
+
+## [3.2.0] - 2026-12-12
+
+Addon API: 1.0
+
+### Added
+
+- `jccs check` shows its progress on one line of stderr when stderr is a terminal: `Reading`, `Parsing` (C files),
+  then `Checking <done>/<total> files (<percent>%)`. The line is rewritten in place and erased before the report; it
+  is not shown with `-s` and quieter levels, `--ci`, `--stdin`, or when stderr is not a terminal. `jccs ui` shows the
+  same progress in its header while a check runs, and the jobs panel adds the percentage to a running job.
+
+### Changed
+
+- Checks now run file by file (the checks that span the file set still run once, at the end): the findings are the
+  same. A check that crashes gives one `jccs/internal-error` located on the file it crashed on, whose `data.files`
+  also names the files it had left; the findings it produced on the files before are kept.
+- The project configuration file is now `.JCCS/jccs.ini` (it was `.JCCS/.jccs.ini`; the `.JCCS` directory is
+  already hidden). Every command renames an existing `.jccs.ini` before it loads the configuration: only the name
+  changes, never the content or the schema version, and a notice asks you to commit the rename. `--config
+  .JCCS/.jccs.ini` reads the renamed file. With both names present, JCCS stops with exit code 3. The rename is
+  done until 4.0.0.
+
+## [3.1.0] - 2026-12-12
+
+Addon API: 1.0
+
+### Added
+
+- `jccs check` warns on stderr before a run estimated to last 10 seconds or more:
+  `<n> files to analyse: this check may take about <duration> (estimated from the file sizes)`. The estimate uses the
+  size of the files not in the result cache, and the last recorded run when it was slower. `-s` hides it; `jccs ui`
+  shows it as a notification.
+- `jccs test` reports `SKIP` for a test that cannot run on this machine (a missing tool): it is counted as
+  `<n> skipped` in the summary, never fails the run, and appears as `skipped` in `--format json` (schema version 2)
+  and JUnit.
+
+### Changed
+
+- `jccs ui` starts about three times faster: the Findings, Rules, Insights, Fixes, Project and System tabs are built
+  the first time they are needed, or in the background once the UI is idle.
+- `jccs ui` switches tabs faster: the key footer is updated in place instead of rebuilt, and the Rules catalogue is
+  drawn once when the tab is shown again.
+- Internal: every constant used by several modules is defined in `sources/constants.py`, and every exception class
+  in `sources/errors/` (new module `sources/errors/ui.py`); no behaviour change.
+
+### Fixed
+
+- `jccs ui` copies to the clipboard with the tool of the session (`wl-copy`, `xclip`, `xsel`, `clip.exe`,
+  `termux-clipboard-set`, tmux), then OSC 52: copying (such as `Copy for a bug report`) works in terminals that ignore
+  OSC 52.
+- `jccs ui` no longer crashes when a popup is closed twice in a row (a fast double click outside it).
+- `jccs ui` Insights > Stats no longer fails to draw the Languages section (its row noun was missing).
+
 ## [3.0.0] - 2026-12-11
 
 Addon API: 1.0

@@ -31,7 +31,7 @@ def run_main(argv: list[str], cwd: Path | None = None) -> tuple[int, str, str]:
     """
     stdout: io.StringIO = io.StringIO()
     stderr: io.StringIO = io.StringIO()
-    services: Services = Services(io.StringIO(), stdout, stderr, {}, cwd or Path.cwd())
+    services: Services = Services(io.StringIO(), stdout, stderr, {}, cwd or Path.cwd(), addon_candidates=())
     code: int = main(argv, services)
     return code, stdout.getvalue(), stderr.getvalue()
 
@@ -107,7 +107,7 @@ def JT_entry_paths() -> None:
         (root / "src").mkdir()
         code, out, _ = run_main(["--paths"], root / "src")
         Assertion.eq(code, 0, "invalid exit code")
-        Assertion(f"root: {root}" in out and f"config: {root / '.JCCS' / '.jccs.ini'}" in out, "invalid paths")
+        Assertion(f"root: {root}" in out and f"config: {root / '.JCCS' / 'jccs.ini'}" in out, "invalid paths")
 
 
 def JT_cli_operands() -> None:

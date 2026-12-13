@@ -23,6 +23,7 @@ from tests.JT.UI.helpers import (
     make_project,
     run_pilot,
     screen_text,
+    show_tab,
     temporary_global,
     wait_for,
     wait_idle,
@@ -241,7 +242,7 @@ def start_facts(env: dict[str, str], root: Path | None, options: UiOptions | Non
         facts: dict[str, Any] = {"root": app.session.root, "tab": app.active_tab, "toasts": toasts(app),
                                  "problem": app.global_info.problem, "config_error": app.session.config_error,
                                  "report": app.session.report is not None, "state": app.state}
-        app.show_tab("projects")
+        await show_tab(app, pilot, "projects")
         await wait_idle(app, pilot)
         await pilot.pause()
         facts["projects"] = "\n".join(screen_text(app))
@@ -362,7 +363,7 @@ def JT_case_startup_configurations() -> None:
     """
     with temporary_global() as env, tempfile.TemporaryDirectory() as directory:
         root: Path = make_project(Path(directory) / "demo", {"src/main.c": CLEAN_SOURCE})
-        (root / ".JCCS" / ".jccs.ini").write_text("[jccs]\nmin_jccs_version = 99.0\n", encoding="utf-8")
+        (root / ".JCCS" / "jccs.ini").write_text("[jccs]\nmin_jccs_version = 99.0\n", encoding="utf-8")
         facts: dict[str, Any] = start_facts(env, root)
         Assertion.eq(facts["tab"], "project", "E20: Project > Configuration not shown")
         Assertion(facts["config_error"] is not None and "This project needs JCCS 99.0 or newer" in facts["config_error"], f"E20: {facts['config_error']}")
@@ -419,7 +420,7 @@ def JT_case_startup_makefiles_only() -> None:
         async def scenario(app: Any, pilot: Any) -> str:
             await wait_for(pilot, lambda: app.session.report is not None)
             await wait_idle(app, pilot)
-            app.show_tab("overview")
+            await show_tab(app, pilot, "overview")
             await pilot.pause()
             return "\n".join(screen_text(app))
         Assertion("Only Makefiles were found: C rules had nothing to check." in run_pilot(app, scenario), "E27 note")
@@ -486,6 +487,10 @@ def JT_case_startup_broken_textual_and_early_ctrl_c() -> None:
             code, err = run(root, env)
         finally:
             application.run_app = original  # type: ignore[assignment]
+            from sources.engine.pool import set_pool_start
+            from sources.enums import PoolStart
+
+            set_pool_start(PoolStart.FORK)
         Assertion.eq(code, 130, f"E120 exit: {err}")
         Assertion.eq({str(path): path.read_text(encoding="utf-8") for path in root.rglob("*") if path.is_file()}, before, "E120 wrote files")
 
@@ -583,19 +588,81 @@ def JT_case_cli_check_at_the_same_time() -> None:
         None
             Nothing.
     """
-    with temporary_global() as env, tempfile.TemporaryDirectory() as directory:
-        root: Path = make_project(Path(directory) / "demo", {"src/main.c": DIRTY_SOURCE, "src/ok.c": CLEAN_SOURCE})
-        app: Any = make_app(env, root)
-        codes: list[int] = []
+    from sources.ui.jobs import Executor, Job
 
-        async def scenario(app: Any, pilot: Any) -> tuple[int | None, list[str]]:
-            worker: threading.Thread = threading.Thread(target=lambda: codes.append(run_cli(["check", "-r", str(root), "--no-log"], env, root)[0]))
-            worker.start()
-            await wait_for(pilot, lambda: app.session.report is not None and not worker.is_alive(), 60)
+    class SameTimeExecutor(Executor):
+        """
+            Runs jobs in threads; the body of the first check starts together with a `jccs check` of the command
+            line (both wait on one barrier), so that the two checks overlap.
+            (Executor -> SameTimeExecutor)
+        """
+
+        def __init__(self, cli: Any) -> None:
+            """
+                Create the executor.
+
+                Parameters
+                ----------
+                cli : Any
+                    Body of the command-line check.
+
+                Returns
+                ----------
+                None
+                    Nothing.
+            """
+            self.cli: Any = cli
+            self.worker: threading.Thread | None = None
+
+        def start(self, job: Job, run: Any) -> None:
+            """
+                Start a job body; the first check also starts the command-line check.
+
+                Parameters
+                ----------
+                job : Job
+                    The job.
+                run : Any
+                    The wrapped body.
+
+                Returns
+                ----------
+                None
+                    Nothing.
+            """
+            if job.kind is JobKind.CHECK and self.worker is None:
+                barrier: threading.Barrier = threading.Barrier(2, timeout=30)
+
+                def cli() -> None:
+                    barrier.wait()
+                    self.cli()
+
+                def body() -> None:
+                    barrier.wait()
+                    run()
+                self.worker = threading.Thread(target=cli, daemon=True)
+                self.worker.start()
+                threading.Thread(target=body, daemon=True).start()
+                return
+            threading.Thread(target=run, daemon=True).start()
+
+    with temporary_global() as env, tempfile.TemporaryDirectory() as directory:
+        # Enough files for both checks to last a while.
+        files: dict[str, str] = {f"src/file_{index}.c": DIRTY_SOURCE for index in range(40)}
+        root: Path = make_project(Path(directory) / "demo", {**files, "src/ok.c": CLEAN_SOURCE})
+        codes: list[int] = []
+        executor: SameTimeExecutor = SameTimeExecutor(lambda: codes.append(run_cli(["check", "-r", str(root), "--no-log"], env, root)[0]))
+        app: Any = make_app(env, root, executor=executor)
+
+        async def scenario(app: Any, pilot: Any) -> tuple[bool, int | None, list[str]]:
+            started: bool = await wait_for(pilot, lambda: executor.worker is not None)
+            await wait_for(pilot, lambda: app.session.report is not None and executor.worker is not None and not executor.worker.is_alive(), 60)
             await wait_idle(app, pilot)
-            worker.join(30)
-            return app.session.last_exit_code, toasts(app)
-        code, texts = run_pilot(app, scenario)
+            if executor.worker is not None:
+                executor.worker.join(30)
+            return started, app.session.last_exit_code, toasts(app)
+        started, code, texts = run_pilot(app, scenario)
+        Assertion(started, "the UI check did not start")
         Assertion.eq(codes, [84], "command-line check")
         Assertion.eq(code, 84, "UI check")
         Assertion(not any("busy" in text.lower() for text in texts), f"E103 shows nothing: {texts}")
@@ -631,11 +698,22 @@ def JT_case_console_invalid_line_and_ctrl_c() -> None:
             facts: dict[str, Any] = {"code": invalid.exit_code, "stderr": ANSI.sub("", invalid.output.text("stderr"))}
             app.screen.query_one("#console-input").value = "rule --list"
             await pilot.press("enter")
-            await wait_for(pilot, lambda: bool(executor.held))
-            running: Any = [job for job in app.jobs.jobs if job.kind is JobKind.CONSOLE][-1]
+            # Wait for the job of this line itself: another job (start-up, projects) may be held first, and the last
+            # console job may still be the invalid line above.
+
+            def listing() -> Any:
+                return next((job for job in app.jobs.jobs if job.kind is JobKind.CONSOLE and "rule --list" in job.title), None)
+            await wait_for(pilot, lambda: listing() is not None and listing().id in executor.held, 10)
+            running: Any = listing()
             await wait_for(pilot, lambda: app.console_state.job_id == running.id, 10)
-            await pilot.press("ctrl+c")
-            await wait_for(pilot, lambda: running.cancel_event.is_set(), 10)
+            await wait_for(pilot, lambda: getattr(app.focused, "id", None) == "console-input", 10)
+            await pilot.pause()
+            # Under load the first key can arrive before the drawer handles keys: press again until the cancel is
+            # seen (a press on a job already cancelling changes nothing), at most three times.
+            for _ in range(3):
+                await pilot.press("ctrl+c")
+                if await wait_for(pilot, lambda: running.cancel_event.is_set(), 5):
+                    break
             facts.update(cancel=running.cancel_event.is_set(), screen=type(app.screen).__name__, exit=app.return_code)
             executor.release_all()
             await wait_idle(app, pilot)
@@ -716,12 +794,13 @@ def JT_case_ctrl_c_quits() -> None:
         app = make_app(env, root, executor=executor)
         jobs: list[Any] = []
 
-        async def checking(app: Any, pilot: Any) -> None:
-            await wait_for(pilot, lambda: any(job.kind is JobKind.CHECK and job.state is JobState.RUNNING for job in app.jobs.jobs))
+        async def checking(app: Any, pilot: Any) -> bool:
+            running: bool = await wait_for(pilot, lambda: any(job.kind is JobKind.CHECK and job.state is JobState.RUNNING for job in app.jobs.jobs))
             jobs.extend(job for job in app.jobs.jobs if job.kind is JobKind.CHECK)
             await pilot.press("ctrl+c")
             await pilot.pause()
-        run_pilot(app, checking)
+            return running
+        Assertion(run_pilot(app, checking) and len(jobs) > 0, "E123: no check running")
         Assertion.eq(app.return_code, 0, "E123 exit code")
         Assertion(all(job.cancel_event.is_set() or job.state is JobState.CANCELLED for job in jobs), "E123: check not cancelled")
         executor = StepExecutor()
@@ -793,12 +872,11 @@ def JT_case_configuration_from_jccs_2() -> None:
         None
             Nothing.
     """
-    from sources.constants import MIGRATION_GUIDE
-    from sources.ui.backend.core import MIGRATION_BANNER
+    from sources.constants import MIGRATION_BANNER, MIGRATION_GUIDE
 
     for text in ("[jccs]\nversion = 2\nfail_on = major\n", "[jccs]\nversion = 3\n\n[rules]\ndisable = functions/number_of_lines\n"):
         with temporary_global() as env, tempfile.TemporaryDirectory() as directory:
-            root: Path = make_project(Path(directory) / "demo", {"src/main.c": CLEAN_SOURCE, ".JCCS/.jccs.ini": text})
+            root: Path = make_project(Path(directory) / "demo", {"src/main.c": CLEAN_SOURCE, ".JCCS/jccs.ini": text})
             app: Any = make_app(env, root)
             opened: list[str] = []
             app.open_url = lambda url, **_: opened.append(url)
@@ -806,7 +884,7 @@ def JT_case_configuration_from_jccs_2() -> None:
             async def scenario(app: Any, pilot: Any) -> dict[str, Any]:
                 await wait_idle(app, pilot)
                 tab: tuple[str, str | None] = (app.active_tab, app.pane("project").sub_tab)
-                app.show_tab("project", "configuration")
+                await show_tab(app, pilot, "project", "configuration")
                 view: Any = app.pane("project").configuration
                 await wait_for(pilot, lambda: view.draft is not None and view.draft.validated is not None)
                 await wait_idle(app, pilot)
@@ -825,7 +903,7 @@ def JT_case_configuration_from_jccs_2() -> None:
             Assertion(facts["button"], "E139: no Open the migration guide button")
             Assertion(MIGRATION_BANNER in facts["toasts"], f"E139 toast: {facts['toasts']}")
             Assertion.eq(opened, [MIGRATION_GUIDE], "E139: the guide was not opened")
-            Assertion.eq((root / ".JCCS" / ".jccs.ini").read_text(encoding="utf-8"), text, "E139: the file was rewritten")
+            Assertion.eq((root / ".JCCS" / "jccs.ini").read_text(encoding="utf-8"), text, "E139: the file was rewritten")
 
 
 def JT_case_invalid_configuration_has_no_migration_button() -> None:
@@ -839,12 +917,12 @@ def JT_case_invalid_configuration_has_no_migration_button() -> None:
             Nothing.
     """
     with temporary_global() as env, tempfile.TemporaryDirectory() as directory:
-        root: Path = make_project(Path(directory) / "demo", {"src/main.c": CLEAN_SOURCE, ".JCCS/.jccs.ini": "[jccs]\nversion = 3\nfail_on = bogus\n"})
+        root: Path = make_project(Path(directory) / "demo", {"src/main.c": CLEAN_SOURCE, ".JCCS/jccs.ini": "[jccs]\nversion = 3\nfail_on = bogus\n"})
         app: Any = make_app(env, root)
 
         async def scenario(app: Any, pilot: Any) -> tuple[str, bool]:
             await wait_idle(app, pilot)
-            app.show_tab("project", "configuration")
+            await show_tab(app, pilot, "project", "configuration")
             view: Any = app.pane("project").configuration
             await wait_for(pilot, lambda: view.draft is not None and view.draft.validated is not None)
             await wait_idle(app, pilot)
@@ -900,13 +978,13 @@ def JT_case_addon_check_crash_banner() -> None:
     with temporary_global() as env, tempfile.TemporaryDirectory() as directory, addon_sandbox() as sandbox:
         source: Path = sandbox.sample_copy({"primitives.py": [(crash, crash.replace("        view: Any", "        raise RuntimeError(\"boom\")\n        view: Any", 1))]})
         root: Path = make_project(Path(directory) / "demo", {"main.c": CLEAN_SOURCE, "main.smp": "let total = 1\n"})
-        (root / ".JCCS" / ".jccs.ini").write_text("[jccs]\nversion = 3\n\n[addons]\nenable = sample\n", encoding="utf-8")
+        (root / ".JCCS" / "jccs.ini").write_text("[jccs]\nversion = 3\n\n[addons]\nenable = sample\n", encoding="utf-8")
         app: Any = make_app(env, root, addon_candidates=sandbox.candidates(source))
 
         async def scenario(app: Any, pilot: Any) -> tuple[str, list[Any]]:
             await wait_idle(app, pilot)
             await wait_for(pilot, lambda: app.session.analysed is not None and not app.session.running, 30)
-            app.show_tab("overview")
+            await show_tab(app, pilot, "overview")
             await wait_idle(app, pilot)
             from sources.ui.tabs.findings.model import current_model
 

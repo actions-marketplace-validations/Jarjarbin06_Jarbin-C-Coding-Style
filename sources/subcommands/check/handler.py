@@ -1,7 +1,7 @@
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,8 @@ from sources.constants import (
     UNAVAILABLE_FLAGS,
 )
 from sources.engine.api import CheckOptions, CheckReport, check_project, hide_below
+from sources.engine.forecast import RunForecast, estimate_run, long_run_warning
+from sources.engine.progress import CheckProgress
 from sources.enums import ExitCode, GroupBy, OutputFormat, ReportFormat, RunScope, RunState, SeverityLevel
 from sources.errors.base import JccsError
 from sources.errors.environment import HistoryStoreError, ProjectEnvironmentError
@@ -33,6 +35,7 @@ from sources.insights.store import HistoryStore, global_directory, project_id
 from sources.integrations.ci.github import in_github_actions
 from sources.outputs.registry import RenderOptions, ReportTarget, parse_report_target, render_report
 from sources.outputs.report import ReportView, write_atomically
+from sources.outputs.terminal.progress import ProgressLine
 from sources.outputs.terminal.renderer import TextOptions, render_text
 from sources.outputs.terminal.style import Style
 from sources.services import Services
@@ -370,7 +373,8 @@ def _stdin_filelist(services: Services, *, nul: bool) -> list[Path]:
 def read_options(arguments: ParsedArguments, services: Services) -> CheckOptions:
     """
         Translate the engine flags of `check` into check options. The result cache is off with `--no-cache`, and
-        under `--ci` unless `--cache` names a directory (plan 09, section 6).
+        under `--ci` unless `--cache` names a directory (plan 09, section 6). `--parallel` sets the worker count (None
+        for auto); a `--stdin` buffer always runs in one process (plan 26, section 5.1).
 
         Parameters
         ----------
@@ -433,6 +437,7 @@ def read_options(arguments: ParsedArguments, services: Services) -> CheckOptions
         cache_directory=cache_directory,
         rulesets=tuple(flags["ruleset"].value),
         no_addons=bool(arguments.value("no_addons")),
+        parallel=1 if buffer is not None else flags["parallel"].value,
         services=services,
     )
 
@@ -638,6 +643,7 @@ def _trace_report(report: CheckReport, settings: CheckSettings, services: Servic
     _trace(services, settings, log, "INFO", f"config: {report.config.source or 'defaults'}")
     _trace(services, settings, log, "INFO", f"active rules: {len(report.plan.rules)}, files in context: {len(report.project.files)}, files analysed: {len(report.result.files_analyzed)}")
     _trace(services, settings, log, "INFO", describe_cache(report))
+    _trace(services, settings, log, "INFO", f"workers: {report.workers}")
     _trace(services, settings, log, "INFO", f"outcome: {report.outcome.reason}")
     for phase, duration in report.timing.items():
         _trace(services, settings, log, "DEBUG", f"phase {phase}: {duration:.1f} ms", verbosity=2)
@@ -759,6 +765,97 @@ def write_run_status(root: Path, options: CheckOptions, settings: CheckSettings,
         review: int = sum(1 for diagnostic in report.result.diagnostics if diagnostic.review)
         status = RunStatus(state_of(report.exit_code), report.outcome.counted, review, report_score(report).value, epoch, run_scope(options))
     write_status(root / PROJECT_DIRECTORY_NAME, status)
+
+
+def _last_run(root: Path, services: Services) -> tuple[int, int] | None:
+    """
+        Files and duration of the last recorded full run of a project, for the run estimate.
+
+        Parameters
+        ----------
+        root : Path
+            Project root.
+        services : Services
+            Process seams (global directory).
+
+        Returns
+        ----------
+        tuple[int, int] | None
+            (files, duration in milliseconds), None without history or when it cannot be read (a problem with the
+            history is reported once, by the recording after the run).
+    """
+    try:
+        directory: Path | None = global_directory(services.env)
+        if directory is None:
+            return None
+        store: HistoryStore | None = HistoryStore.open_reader(directory)
+        if store is None:
+            return None
+        try:
+            runs: list[Any] = store.runs(project_id(root.resolve()), limit=1)
+        finally:
+            store.close()
+    except JccsError:
+        return None
+    return (runs[0].record.files, runs[0].record.duration_ms) if runs else None
+
+
+def _warn_long_run(forecast: RunForecast, settings: CheckSettings, services: Services, log: RunLog,
+                   notice: Callable[[str], None] | None) -> None:
+    """
+        Before the analysis: warn when the run is estimated to last at least `LONG_RUN_SECONDS` (stderr unless
+        --silent or quieter, the run log, and `notice` for `jccs ui`).
+
+        Parameters
+        ----------
+        forecast : RunForecast
+            What the run is about to analyse.
+        settings : CheckSettings
+            Settings of the run.
+        services : Services
+            Process seams.
+        log : RunLog
+            The run log.
+        notice : Callable[[str], None] | None
+            Also called with the warning.
+
+        Returns
+        ----------
+        None
+            Nothing.
+    """
+    text: str | None = long_run_warning(forecast, estimate_run(forecast, _last_run(forecast.root, services)))
+    if text is None:
+        return
+    log.log("WARNING", text, scope="engine")
+    if settings.level < LEVEL_SILENT:
+        services.stderr.write(f"jccs: warning: {text}\n")
+    if notice is not None:
+        notice(text)
+
+
+def _progress_line(options: CheckOptions, settings: CheckSettings, services: Services) -> ProgressLine | None:
+    """
+        Progress line of a run on stderr: only when stderr is a terminal, below `--silent`, without `--ci` and
+        without `--stdin` (a single buffer).
+
+        Parameters
+        ----------
+        options : CheckOptions
+            Options of the run.
+        settings : CheckSettings
+            Settings of the run.
+        services : Services
+            Process seams.
+
+        Returns
+        ----------
+        ProgressLine | None
+            The line, or None when the progress is not shown.
+    """
+    if options.buffer is not None or settings.ci or settings.level >= LEVEL_SILENT or not services.is_tty(services.stderr):
+        return None
+    return ProgressLine(services.stderr)
 
 
 def _warn(text: str, settings: CheckSettings, services: Services, log: RunLog) -> None:
@@ -944,7 +1041,8 @@ def since_last_report(report: CheckReport, analysed: CheckReport, options: Check
 
 
 def run_check(arguments: ParsedArguments, services: Services,
-              observe: Callable[[CheckReport, CheckReport], None] | None = None) -> ExitCode:
+              observe: Callable[[CheckReport, CheckReport], None] | None = None,
+              notice: Callable[[str], None] | None = None, progress: Callable[[CheckProgress], None] | None = None) -> ExitCode:
     """
         `jccs check`: load the project, run the active rules, write the report and compute the exit code
         (plan 01, section 7.2; plan 02, section 4).
@@ -958,6 +1056,11 @@ def run_check(arguments: ParsedArguments, services: Services,
         observe : Callable[[CheckReport, CheckReport], None] | None
             Called with the analysed report and the shown one (after `--min-severity` and `--since-last`) before
             the output is written; `jccs ui` uses it to get the structured reports of the same run (ui/02 UIC-06).
+        notice : Callable[[str], None] | None
+            Called with the long-run warning before the analysis (`_warn_long_run`); `jccs ui` shows it as a toast.
+        progress : Callable[[CheckProgress], None] | None
+            Called with the progress of the analysis (`jccs ui` shows it in its header); without it, a terminal stderr
+            shows the progress on one line (`_progress_line`).
 
         Returns
         ----------
@@ -983,6 +1086,10 @@ def run_check(arguments: ParsedArguments, services: Services,
     if settings.rollback is not None:
         return _run_rollback(find_project_root(start), settings, services, log)
     _trace(services, settings, log, "INFO", "check started")
+    options = replace(options, on_forecast=lambda forecast: _warn_long_run(forecast, settings, services, log, notice))
+    line: ProgressLine | None = _progress_line(options, settings, services) if progress is None else None
+    if progress is not None or line is not None:
+        options = replace(options, on_progress=progress if progress is not None else line.update)
     try:
         report: CheckReport = check_project(start, options)
     except JccsError as error:
@@ -991,6 +1098,9 @@ def run_check(arguments: ParsedArguments, services: Services,
         if error.exit_code is not ExitCode.USAGE:
             write_run_status(find_project_root(start), options, settings, None)
         raise
+    finally:
+        if line is not None:
+            line.clear()
     _trace_report(report, settings, services, log)
     write_failed: bool = False
     if settings.fix:

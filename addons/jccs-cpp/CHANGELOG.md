@@ -4,6 +4,27 @@ All notable changes to `jccs-cpp` are documented in this file. The format follow
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the addon uses [semantic versioning](https://semver.org/),
 independently of JCCS.
 
+## [Unreleased]
+
+## [1.0.2] - 2026-12-12
+
+### Changed
+
+- Faster checks: the naming entities and the node lists the declaration checks read are built once per file and
+  shared by every check, and the tree walk no longer copies and reverses every child list. Findings are unchanged.
+- Faster and parallel-friendly project checks: the class table, the enumerations, the project paths and the node
+  lists by kind are built once per run or per unit instead of once per file, and with `--parallel` the C++ index is
+  linked once before the workers start (they no longer each analyse every C++ file). Findings are unchanged.
+
+## [1.0.1] - 2026-12-12
+
+### Changed
+
+- Internal: the constants shared by several modules moved to the new module `jccs_cpp.constants`. `STANDARDS`,
+  `DEFAULT_STANDARD`, `TOKEN_KINDS` and `TRIVIA_KINDS` are no longer exported by `jccs_cpp.lexer`, `NODE_KINDS`,
+  `CONTEXTS` and `ALIASES` by `jccs_cpp.nodes`, `STANDARD_KEY` and `PROJECT_NAME_KEY` by `jccs_cpp.settings`, and
+  `LANGUAGE` by `jccs_cpp.frontend`: import them from `jccs_cpp.constants`.
+
 ## [1.0.0] - 2026-12-11
 
 ### Added

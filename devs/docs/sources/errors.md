@@ -3,7 +3,7 @@
 Code:    sources/errors/, sources/application.py
 Plans:   devs/plans/01-core-architecture.md, devs/plans/02-cli-specification.md, devs/plans/13-insights.md,
          devs/plans/22-rulesets.md, devs/plans/18-addon-system.md, devs/plans/19-public-api.md
-Checked: 2026-12-11
+Checked: 2026-12-12
 
 The exception hierarchy of JCCS and how each error becomes a message and an exit code.
 
@@ -21,15 +21,16 @@ code (plan 01, ARCH-05).
 
 ## 2. Files
 
-| File             | Holds                                                                                      |
-|------------------|--------------------------------------------------------------------------------------------|
-| `base.py`        | `JccsError`, `InvalidErrorDefinition`, `suggestion_hint` ("Did you mean ...?" hint)        |
-| `internal.py`    | `InternalError`, `FlagDefinitionError`, `CacheCodecError`                                  |
-| `usage.py`       | `ValueConversionError`, `UsageError` and its subclasses (§3)                               |
-| `config.py`      | `ConfigError` and its subclasses, `_located` (path and line prefix)                        |
-| `environment.py` | `ProjectEnvironmentError`, `HistoryStoreError`, `UiUnavailableError`                       |
-| `addons.py`      | `AddonError`, `AddonLoadError`, `AddonApiError`, `AddonConflictError`, `AddonMissingError` |
-| `control.py`     | Control flow, never shown: `ParseError`, `UnstableValueError`, `TestTimeout`               |
+| File             | Holds                                                                                                        |
+|------------------|--------------------------------------------------------------------------------------------------------------|
+| `base.py`        | `JccsError`, `InvalidErrorDefinition`, `suggestion_hint` ("Did you mean ...?" hint)                          |
+| `internal.py`    | `InternalError`, `FlagDefinitionError`, `CacheCodecError`, `RegistryError`, `GenerationError`                |
+| `usage.py`       | `ValueConversionError`, `UsageError` and its subclasses (§3)                                                 |
+| `config.py`      | `ConfigError` and its subclasses, `_located` (path and line prefix)                                          |
+| `environment.py` | `ProjectEnvironmentError`, `HistoryStoreError`, `UiUnavailableError`                                         |
+| `addons.py`      | `AddonError`, `AddonLoadError`, `AddonApiError`, `AddonConflictError`, `AddonMissingError`                   |
+| `control.py`     | Control flow, never shown: `ParseError`, `UnstableValueError`, `TestTimeout`, `WatchStopped`, `JobCancelled` |
+| `ui.py`          | Refusals of the terminal UI, shown as a toast or in the console: `JobRefused`, `ConsoleRefused`              |
 
 Imports between the files:
 
@@ -37,15 +38,18 @@ Imports between the files:
 base.py <- internal.py, usage.py, config.py, environment.py
 base.py, config.py, environment.py <- addons.py
 control.py -> sources/analysis/tokens.py   (independent of base.py)
+ui.py                                      (independent of base.py)
 ```
 
 Control-flow exceptions, each raised and caught in one place:
 
-| Class                | Raised by                                         | Caught by                                     |
-|----------------------|---------------------------------------------------|-----------------------------------------------|
-| `ParseError`         | `sources/analysis/parser.py:Parser`               | `Parser`, which turns the region into `ERROR` |
-| `UnstableValueError` | `sources/engine/incremental.py:_stable`           | `sources/engine/incremental.py:PlanSigner`    |
-| `TestTimeout`        | `sources/subcommands/test/runner.py:_time_budget` | `sources/subcommands/test/runner.py:run_case` |
+| Class                | Raised by                                               | Caught by                                        |
+|----------------------|---------------------------------------------------------|--------------------------------------------------|
+| `ParseError`         | `sources/analysis/parser.py:Parser`                     | `Parser`, which turns the region into `ERROR`    |
+| `UnstableValueError` | `sources/engine/incremental.py:_stable`                 | `sources/engine/incremental.py:PlanSigner`       |
+| `TestTimeout`        | `sources/subcommands/test/runner.py:_time_budget`       | `sources/subcommands/test/runner.py:run_case`    |
+| `WatchStopped`       | `sources/subcommands/watch/handler.py:_stop_on_sigterm` | `sources/subcommands/watch/handler.py:run_watch` |
+| `JobCancelled`       | `sources/ui/jobs.py:JobContext.check_cancelled`         | `sources/ui/jobs.py` (the job runner)            |
 
 ## 3. Hierarchy
 
@@ -76,6 +80,11 @@ JException (jarbin_toolkit_error)
 
 Exception
   ParseError, UnstableValueError    control flow (control.py)
+  WatchStopped, JobCancelled        control flow (control.py)
+  JobRefused, ConsoleRefused        UI refusals (ui.py), caught by ui/app.py and ui/overlays/console.py
+  GenerationError                   code make docs cannot document (internal.py), caught by generate_docs.py
+ValueError
+  RegistryError                     registry name registered twice, after the freeze, or unknown (internal.py)
 TypeError
   InvalidErrorDefinition            an error class defined outside sources uses an outcome exit code (base.py)
 BaseException
@@ -85,7 +94,7 @@ BaseException
 | Base                      | Exit | Raised for                                                                                                       |
 |---------------------------|------|------------------------------------------------------------------------------------------------------------------|
 | `UsageError`              | `2`  | Bad command line, refused combination, unavailable feature                                                       |
-| `ConfigError`             | `3`  | Invalid `.jccs.ini`, rule `.ini`, INI syntax, unknown selector, 2.x rule ID or schema, invalid preset            |
+| `ConfigError`             | `3`  | Invalid `jccs.ini`, rule `.ini`, INI syntax, unknown selector, 2.x rule ID or schema, invalid preset             |
 | `ProjectEnvironmentError` | `4`  | Filesystem, git, network, missing dependency, write failure                                                      |
 | `HistoryStoreError`       | `4`  | Unusable store or snapshot, relative `JCCS_GLOBAL_DIR`; `stats`, `score` with no snapshot or no global directory |
 | `UiUnavailableError`      | `4`  | `jccs ui` without Textual, or Textual fails to import (hint: the install command of the `[ui]` extra)            |
@@ -139,7 +148,7 @@ so in the addon's own tests, never during a user's run.
 - `UnknownPresetError(preset, suggestions, is_path)`: `Unknown preset '<name>'.` with close names, else the hint
   `List the presets with: jccs init --list-presets`; for a path, `No preset file at '<path>'.` (exit `2`).
 - `PresetError` (exit `3`) is raised by `sources/configs/preset.py` and `sources/setup/project_init.py`; a
-  `ConfigError` of the `.jccs.ini` loader, or a binding error of `build_plan`, is re-raised as `PresetError` with the
+  `ConfigError` of the `jccs.ini` loader, or a binding error of `build_plan`, is re-raised as `PresetError` with the
   preset path (and the same line when known).
 - `BareRuleIdError(selector, suggestion, guide, path=)` (exit `3`, a subclass of `UnknownSelectorError`):
   `'<selector>' is not a rule ID in JCCS 3.0.0; did you mean <qualified ID> (<code>)?`, with the hint
@@ -149,7 +158,7 @@ so in the addon's own tests, never during a user's run.
   the message), `sources/configs/custom_rules.py:find_rule` (`jccs rule`) and `sources/explain/resolve.py:_refuse_bare`
   (`jccs explain`). A `[rule:<id>]` section with a 2.x ID becomes a
   `ProjectConfigError`: `[rule:<id>] names a rule by its 2.x ID; write [rule:<qualified ID>].`
-- 2.x configuration files: `.jccs.ini` of schema 1 or 2 (`ProjectConfigError`) and presets of schema 1
+- 2.x configuration files: `jccs.ini` of schema 1 or 2 (`ProjectConfigError`) and presets of schema 1
   (`PresetError`) carry `configuration schema <n> is from JCCS 2.x; ...` or `preset schema 1 is from JCCS 2.x; ...`
   and the same migration hint (plan 22, SET-11).
 - An unknown set raises `ProjectConfigError` (`Unknown ruleset '<name>' for <language> in [rulesets].`) or, for

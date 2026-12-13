@@ -4,7 +4,7 @@ Code:    sources/outputs/
 Plans:   devs/plans/08-output-and-reporting.md, devs/plans/06-diagnostic-system.md, devs/plans/09-performance.md,
          devs/plans/15-explanations.md, devs/plans/05-configuration-system.md, devs/plans/13-insights.md,
          devs/plans/22-rulesets.md, devs/plans/18-addon-system.md
-Checked: 2026-12-11
+Checked: 2026-12-12
 
 Rendering of a check report into text, JSON, JUnit, SARIF, GitHub annotations and HTML.
 
@@ -36,7 +36,8 @@ MUST NOT import `engine` or `rules`. See section 9 for the current exceptions.
 | `report.py`               | `ReportView` (shared read-only view), `SEVERITY_ORDER`, `write_atomically`           |
 | `registry.py`             | `RENDERERS`, `render_report`, `RenderOptions`, `ReportTarget`, `parse_report_target` |
 | `terminal/renderer.py`    | `render_text`, `TextOptions`, console levels `LEVEL_*`                               |
-| `terminal/style.py`       | `Style`: the only adapter over `jarbin_toolkit_console`                              |
+| `terminal/style.py`       | `Style`: adapter over `jarbin_toolkit_console` for colours and text styles           |
+| `terminal/progress.py`    | `ProgressLine`: adapter for the progress line of `check` on stderr (erase line)      |
 | `terminal/layout.py`      | `text_table`, `terminal_width`, `ascii_only` (shared by `history` and `stats`)       |
 | `json/renderer.py`        | `render_json`, `json_document`, `json_data`, `JSON_SCHEMA_VERSION`                   |
 | `json/report.schema.json` | JSON Schema (draft 2020-12) of the JSON report, contract v2                          |
@@ -174,7 +175,7 @@ part of `LEVEL_NORMAL`, built by `_findings_part`:
 |------------|---------------------------------------------------------------|-----------------------------------------|
 | `FILE`     | 2.1.0 layout: by file on a terminal, flat lines otherwise     | Path                                    |
 | `RULE`     | `<code> <rule id> (<count>)`, lines `<path>:<l>:<c> <msg>`    | Count (findings and review items), code |
-| `SEVERITY` | `<severity> (<count>)`, lines `<path>:<l>:<c> [<code>] <msg>` | `SEVERITY_BLOCKS`: fatal to info        |
+| `SEVERITY` | `<severity> (<count>)`, lines `<path>:<l>:<c> [<code>] <msg>` | `SEVERITY_ORDER`: fatal to info         |
 
 - Review items keep their own `To review (n):` part, laid out like the findings, with the same group order.
 - `_selected_groups` returns the groups shown and the number hidden. With `top`, `_ranked` orders the groups by
@@ -319,9 +320,8 @@ LIMIT:     the JSON report of a cold and of a warm cached run differ in `summary
 HTML page that embeds it) carries cache data (`json/renderer.py:json_document`).
 INVARIANT: `jarbin_toolkit_console` is imported only by `terminal/style.py`, which first sets
 `JARBIN_CONSOLE_NO_BANNER=1`.
-LIMIT:     `report.py` imports `sources/engine/api.py:CheckReport`, `sources/engine/outcome.py` and
-`sources/rules/rulesets.py:PACKAGE_SEPARATOR`, and `sarif/renderer.py` imports
-`sources/rules/definition.py:RuleDefinition`, against the plan 01 dependency rules.
+LIMIT:     `report.py` imports `sources/engine/api.py:CheckReport` and `sources/engine/outcome.py`, and
+`sarif/renderer.py` imports `sources/rules/definition.py:RuleDefinition`, against the plan 01 dependency rules.
 INVARIANT: every format except `github` names the set of each language of the run from `CheckReport.plan.rulesets`
 only, through `ReportView.rulesets` (plan 22 §7.1; `JT_APPLICATION_JCCS_Formats:JT_formats_rulesets`).
 LIMIT:     the text `Rulesets` line shows only non-default sets, while JSON, SARIF, JUnit and HTML always list every
@@ -330,7 +330,6 @@ INVARIANT: without an enabled addon and without disabled addons of the project, 
            run before plan 18 (`JT_APPLICATION_JCCS_AddonReports:JT_reports_vanilla_identical`).
 LIMIT:     the HTML language filter is a text patch of `SCRIPT` (`LANGUAGE_SCRIPT_PATCHES`); a change of the patched
            lines of `SCRIPT` must update the anchors (`page_script` replaces nothing when an anchor is missing).
-LIMIT:     `report.py` imports `sources/addons/addon_set.py:ADDON_ORIGIN_PREFIX`.
 LIMIT:     `ReportView.rulesets` is empty for a plan built without a ruleset selection (tests, self-test fixtures):
 JUnit then has no `<properties>` and the HTML header no `rulesets` span.
 INVARIANT: `outputs` imports `sources/explain/model.py` only (`ShortExplanation` in `report.py` and

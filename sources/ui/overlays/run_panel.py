@@ -25,19 +25,23 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
+from sources.cli.converters import AUTO_KEYWORD
+from sources.constants import (
+    ANY_RULE,
+    BUILTIN_PRESETS,
+    EXTRA_GIT,
+    PRESET_STAGED,
+    RUN_ANALYSIS_FIELDS,
+    RUN_SECTION_FIELDS,
+    SEVERITY_NAMES_ASCENDING,
+    STAGED_REF,
+)
 from sources.ui.backend.addons import languages_line
 from sources.ui.widgets.check_tile import PlainText
 from sources.ui.jobs import Job, JobKind, JobSpec
 from sources.ui.modals.dialogs import ChoiceModal, InputModal, JccsModal
 from sources.ui.overlays.run_panel_keys import KEYS
 from sources.ui.run_settings import (
-    ANALYSIS_FIELDS,
-    ANY_RULE,
-    BUILTIN_PRESETS,
-    PRESET_STAGED,
-    SECTION_FIELDS,
-    SEVERITIES,
-    STAGED_REF,
     ConfigValues,
     RunSettings,
     builtin_preset,
@@ -48,7 +52,7 @@ from sources.ui.run_settings import (
     summary,
 )
 from sources.ui.shell.tab import MenuEntry, textual_bindings
-from sources.ui.tabs.findings.model import EXTRA_GIT, applied_preset, current_model, save_settings
+from sources.ui.tabs.findings.model import applied_preset, current_model, save_settings
 from sources.ui.text import plural
 
 
@@ -64,7 +68,6 @@ SECTIONS: tuple[tuple[str, str], ...] = (
 # Reasons of the disabled Advanced controls (ui/04 section 3.7, K31).
 DISABLED_FLAGS: tuple[tuple[str, str], ...] = (
     ("Baseline", "Not available yet: baselines need plan 06 (CLI-17)"),
-    ("Parallel workers", "Not available yet: JCCS runs in one process (plan 09)"),
     ("Timeout", "Not available yet: --timeout is deferred (exit 5 reserved)"),
 )
 
@@ -512,7 +515,7 @@ class RunPanel(JccsModal):
                 with Collapsible(title="Outcome", collapsed="outcome" not in open_sections, id="section-outcome"):
                     with Horizontal(classes="run-line"):
                         yield Label("Fail on      ")
-                        yield Select([(level, level) for level in SEVERITIES], value=self.draft.effective_fail_on(config), allow_blank=False, id="fail-on")
+                        yield Select([(level, level) for level in SEVERITY_NAMES_ASCENDING], value=self.draft.effective_fail_on(config), allow_blank=False, id="fail-on")
                         yield PlainText("", id="source-fail_on", classes="run-source")
                         yield Button("reset", id="reset-fail_on", classes="run-reset")
                     with Horizontal(classes="run-line"):
@@ -529,7 +532,7 @@ class RunPanel(JccsModal):
                 with Collapsible(title="Display", collapsed="display" not in open_sections, id="section-display"):
                     with Horizontal(classes="run-line"):
                         yield Label("Min severity ")
-                        yield Select([(level, level) for level in SEVERITIES], value=self.draft.min_severity, allow_blank=False, id="min-severity")
+                        yield Select([(level, level) for level in SEVERITY_NAMES_ASCENDING], value=self.draft.min_severity, allow_blank=False, id="min-severity")
                     yield Checkbox("Since last", self.draft.since_last, id="since-last")
                     with Horizontal(classes="run-line"):
                         yield Label("Group by     ")
@@ -557,6 +560,11 @@ class RunPanel(JccsModal):
                     with Horizontal(classes="run-line"):
                         yield Label("Trace        ")
                         yield Select([("Off", "off"), ("Verbose", "verbose"), ("Super verbose", "super")], value=self.draft.trace, allow_blank=False, id="trace")
+                    with Horizontal(classes="run-line"):
+                        yield Label("Parallel workers ")
+                        workers: Input = Input(self._parallel_text(), placeholder="auto", id="parallel")
+                        workers.tooltip = "auto (one per usable CPU, serial for a small run) or a number >= 1; 1 runs in one process"
+                        yield workers
                     with Horizontal(classes="run-line"):
                         yield PlainText(f"Configuration file: {config.source}", id="config-source")
                         yield Button("Change...", id="config-change")
@@ -732,7 +740,7 @@ class RunPanel(JccsModal):
         name, modified = applied_preset(self.jccs.session)
         self.query_one("#run-preset", Static).update(f"Preset [ {name or 'none'}{' (modified)' if modified else ''} ]   F2 presets")
         for section, title in SECTIONS:
-            fields: tuple[str, ...] = SECTION_FIELDS[section]
+            fields: tuple[str, ...] = RUN_SECTION_FIELDS[section]
             star: str = " *" if any(field in differing for field in fields) else ""
             error: str = " !" if any(section_of(field) == section for field in self.errors) else ""
             self.query_one(f"#section-{section}", Collapsible).title = f"{title}  {summary(self.draft, section, config)}{star}{error}"
@@ -809,7 +817,7 @@ class RunPanel(JccsModal):
         ran: Any = self.jccs.session.extra.get("check.ran")
         outcome_fields: set[str] = {"fail_on", "strict", "max_errors", "record_history", "run_log", "log_format", "show_log", "trace", "cache", "cache_dir"}
         if ran is not None:
-            other: list[bool] = [ran[index] != getattr(self.draft, name) for index, name in enumerate(ANALYSIS_FIELDS) if name not in outcome_fields]
+            other: list[bool] = [ran[index] != getattr(self.draft, name) for index, name in enumerate(RUN_ANALYSIS_FIELDS) if name not in outcome_fields]
             if any(other):
                 preview.update("")
                 return
@@ -1606,6 +1614,39 @@ class RunPanel(JccsModal):
         text: str = event.value.strip()
         self._change(max_errors=int(text) if text.isdigit() else (-1 if text else None))
 
+    def _parallel_text(self) -> str:
+        """
+            Text of the Parallel workers field: the worker count, or `auto`.
+
+            Returns
+            ----------
+            str
+                The text.
+        """
+        return AUTO_KEYWORD if self.draft.parallel is None else str(self.draft.parallel)
+
+    @on(Input.Changed, "#parallel")
+    def _parallel(self, event: Input.Changed) -> None:
+        """
+            Parallel workers: `auto` (or empty) or an integer >= 1, like `--parallel`; anything else is refused.
+
+            Parameters
+            ----------
+            event : Input.Changed
+                The change.
+
+            Returns
+            ----------
+            None
+                Nothing.
+        """
+        event.stop()
+        text: str = event.value.strip()
+        if not text or text == AUTO_KEYWORD:
+            self._change(parallel=None)
+        else:
+            self._change(parallel=int(text) if text.isdigit() else 0)
+
     @on(Input.Changed, "#top")
     def _top(self, event: Input.Changed) -> None:
         """
@@ -1804,7 +1845,7 @@ class RunPanel(JccsModal):
         ids: dict[str, str] = {
             "fail-on": "fail_on", "strict": "strict", "max-errors": "max_errors", "min-severity": "min_severity", "since-last": "since_last",
             "group-by": "group_by", "top": "top", "explain": "explain", "summary-only": "summary_only", "cache": "cache", "cache-dir": "cache",
-            "record-history": "record_history", "run-log": "run_log", "log-format": "log_format", "show-log": "show_log", "trace": "trace",
+            "record-history": "record_history", "run-log": "run_log", "log-format": "log_format", "show-log": "show_log", "trace": "trace", "parallel": "parallel",
             "run-scope": "scope", "changed-ref": "scope", "rules-only": "only", "rules-list": "only", "overrides-table": "overrides",
         }
         widget: Any = focused
@@ -1886,6 +1927,7 @@ class RunPanel(JccsModal):
             self.query_one("#log-format", Select).value = draft.log_format
             self.query_one("#show-log", Checkbox).value = draft.show_log
             self.query_one("#trace", Select).value = draft.trace
+            self.query_one("#parallel", Input).value = self._parallel_text()
             self._fill_rules()
             self._fill_overrides()
         finally:
@@ -2141,7 +2183,7 @@ class RunPanel(JccsModal):
             None
                 Nothing.
         """
-        from sources.ui.console.runner import RELOAD_PROJECT, RELOAD_REPORT
+        from sources.constants import RELOAD_PROJECT, RELOAD_REPORT
         from sources.ui.modals.tools import DiffPreviewModal, Hunk
 
         if not fields:

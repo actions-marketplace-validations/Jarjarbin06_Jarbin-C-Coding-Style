@@ -22,7 +22,14 @@ from jccs_api._rulesets import addon_set, package_catalog, ruleset_folders
 from jccs_api.addon import Addon, Language, LazyRef
 from sources.addons.examples import run_addon_rule_examples
 from sources.analysis.source import SourceFile, build_source_file
-from sources.constants import IDENTIFIER_PATTERN, PROJECT_DIRECTORY_NAME, RULESET_FILE_NAME
+from sources.constants import (
+    CONFIG_FILE_NAME,
+    BUILTIN_PACKAGE,
+    IDENTIFIER_PATTERN,
+    PACKAGE_SEPARATOR,
+    PROJECT_DIRECTORY_NAME,
+    RULESET_FILE_NAME,
+)
 from sources.diagnostics.model import Diagnostic
 from sources.engine.api import CheckOptions, CheckReport, check_project
 from sources.engine.examples import ExampleResult, run_rule_examples
@@ -37,7 +44,6 @@ from sources.languages.frontend import Health, LanguageFrontend, LanguageIndex, 
 from sources.languages.kinds import VANILLA_KIND_REGISTRY
 from sources.languages.model import Token
 from sources.languages.registry import VANILLA_LANGUAGES
-from sources.registries.registry import QUALIFIER, VANILLA_PACKAGE
 from sources.rules.arguments import ArgumentSpec
 from sources.rules.catalog import RuleCatalog
 from sources.rules.definition import RuleDefinition
@@ -191,7 +197,7 @@ def _set_key(text: str, section: str, key: str, value: str) -> str:
         Parameters
         ----------
         text : str
-            Content of `.JCCS/.jccs.ini`.
+            Content of `.JCCS/jccs.ini`.
         section : str
             Section name, without brackets.
         key : str
@@ -231,7 +237,7 @@ def _run_config(config: str, addons: Sequence[Addon], languages: Sequence[str] |
         Parameters
         ----------
         config : str
-            Content of `.JCCS/.jccs.ini` given by the caller.
+            Content of `.JCCS/jccs.ini` given by the caller.
         addons : Sequence[Addon]
             Addons to load.
         languages : Sequence[str] | None
@@ -260,7 +266,7 @@ def _run_config(config: str, addons: Sequence[Addon], languages: Sequence[str] |
 
 def _write_project(root: Path, files: Mapping[str, str | bytes], config: str) -> None:
     """
-        Write a scratch project: its files and `.JCCS/.jccs.ini`.
+        Write a scratch project: its files and `.JCCS/jccs.ini`.
 
         Parameters
         ----------
@@ -269,7 +275,7 @@ def _write_project(root: Path, files: Mapping[str, str | bytes], config: str) ->
         files : Mapping[str, str | bytes]
             Content by relative POSIX path (text is written as UTF-8).
         config : str
-            Content of `.JCCS/.jccs.ini` ("" for none: the defaults).
+            Content of `.JCCS/jccs.ini` ("" for none: the defaults).
 
         Returns
         ----------
@@ -283,7 +289,7 @@ def _write_project(root: Path, files: Mapping[str, str | bytes], config: str) ->
     """
     (root / PROJECT_DIRECTORY_NAME).mkdir()
     if config:
-        (root / PROJECT_DIRECTORY_NAME / ".jccs.ini").write_text(config, encoding="utf-8")
+        (root / PROJECT_DIRECTORY_NAME / CONFIG_FILE_NAME).write_text(config, encoding="utf-8")
     for path, content in files.items():
         relative: Path = Path(path)
         if relative.is_absolute() or ".." in relative.parts:
@@ -329,7 +335,7 @@ def run_check(files: Mapping[str, str | bytes], config: str = "", addons: Sequen
         files : Mapping[str, str | bytes]
             Content by relative POSIX path.
         config : str
-            Content of `.JCCS/.jccs.ini` ("" for the defaults).
+            Content of `.JCCS/jccs.ini` ("" for the defaults).
         addons : Sequence[Addon]
             Addons to load: they are added to `[addons] enable` (give the addons they require too).
         languages : Sequence[str] | None
@@ -369,7 +375,7 @@ def run_fix(files: Mapping[str, str | bytes], config: str = "", addons: Sequence
         files : Mapping[str, str | bytes]
             Content by relative POSIX path.
         config : str
-            Content of `.JCCS/.jccs.ini` ("" for the defaults).
+            Content of `.JCCS/jccs.ini` ("" for the defaults).
         addons : Sequence[Addon]
             Addons to load (added to `[addons] enable`).
         languages : Sequence[str] | None
@@ -494,8 +500,8 @@ def _check_reference(addon: Addon, label: str, value: Any) -> list[str]:
         else:
             for name, item in sorted(vars(value).items()):
                 if isinstance(item, type) and issubclass(item, JccsError) and item.__module__ == value.__name__ and item.code is not None:
-                    if not str(item.code).startswith(f"{addon.name}{QUALIFIER}"):
-                        problems.append(f"errors: {name}.code {item.code!r} does not start with '{addon.name}{QUALIFIER}'")
+                    if not str(item.code).startswith(f"{addon.name}{PACKAGE_SEPARATOR}"):
+                        problems.append(f"errors: {name}.code {item.code!r} does not start with '{addon.name}{PACKAGE_SEPARATOR}'")
     elif label == "selftest":
         problems.extend(_check_selftest(value))
     elif label == "validate_settings":
@@ -781,7 +787,7 @@ def _uses(rule: RuleDefinition, kinds: frozenset[str], package: str, attribute: 
         value: str | None = getattr(check, attribute)
         if not value:
             continue
-        owner, separator, bare = value.partition(QUALIFIER)
+        owner, separator, bare = value.partition(PACKAGE_SEPARATOR)
         if (bare in kinds and owner == package) if separator else value in kinds:
             return True
     return False
@@ -960,7 +966,7 @@ def check_primitives(addon: Addon | None = None, *, rules: Sequence[str] = ()) -
     problems.extend(catalog_problems)
     if catalog is None or not kinds:
         return tuple(problems)
-    package: str = addon.name if addon is not None else VANILLA_PACKAGE
+    package: str = addon.name if addon is not None else BUILTIN_PACKAGE
     for rule in _selected(catalog.rules.values(), rules):
         if _uses(rule, frozenset(kinds), package, "kind") and _example_keys(rule, catalog) != _example_keys(rule, catalog):
             problems.append(f"{rule.id}: its examples give different findings on two runs (a primitive is not deterministic)")
@@ -1008,7 +1014,7 @@ def check_fixers(addon: Addon | None = None, *, rules: Sequence[str] = ()) -> tu
     problems.extend(catalog_problems)
     if catalog is None:
         return tuple(problems)
-    package: str = addon.name if addon is not None else VANILLA_PACKAGE
+    package: str = addon.name if addon is not None else BUILTIN_PACKAGE
     every: tuple[RuleDefinition, ...] = tuple(catalog.rules.values())
     problems.extend(f"fixer '{kind}' is used by no rule of the package" for kind in kinds if not any(_uses(rule, frozenset({kind}), package, "fix_kind") for rule in every))
     for rule in _selected(every, rules):
@@ -1390,7 +1396,7 @@ def addon_contract_suite(addon: Addon | None = None, samples: Mapping[str, Mappi
 
         return test
 
-    module: ModuleType = ModuleType(f"jccs_api_contract_{addon.name if addon is not None else VANILLA_PACKAGE}")
+    module: ModuleType = ModuleType(f"jccs_api_contract_{addon.name if addon is not None else BUILTIN_PACKAGE}")
     checks: list[tuple[str, Callable[[], tuple[str, ...]], str]] = []
     if addon is not None:
         checks.append(("manifest", lambda: check_manifest(addon), "manifest"))

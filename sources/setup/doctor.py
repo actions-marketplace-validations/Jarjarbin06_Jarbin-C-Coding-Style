@@ -11,9 +11,10 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from sources.cli.completion import ADDONS_HEADER, CompletionAddons, generate_completion
+from sources.cli.completion import CompletionAddons, generate_completion
 from sources.configs.project import ProjectConfig, ensure_project_directory, load_global_config, load_project_config
 from sources.constants import (
+    ADDONS_HEADER,
     CACHE_FILE_NAME,
     CACHE_WARNING_SIZE,
     COMPLETION_HEADER,
@@ -452,7 +453,7 @@ def _project_checks(context: DoctorContext) -> list[CheckResult]:
         if selection_error is not None:
             results.append(_result("project.config", DoctorStatus.ERROR, error_message(selection_error).splitlines()[0], selection_error.hint or "fix the selector named in the message"))
         else:
-            results.append(_result("project.config", DoctorStatus.OK, f"{PROJECT_DIRECTORY_NAME}/{CONFIG_FILE_NAME} valid" if exists else "no .jccs.ini (built-in defaults)"))
+            results.append(_result("project.config", DoctorStatus.OK, f"{PROJECT_DIRECTORY_NAME}/{CONFIG_FILE_NAME} valid" if exists else "no jccs.ini (built-in defaults)"))
         results.append(rules_result)
         results.append(_cache_check(config.cache_directory(root) / CACHE_FILE_NAME, context))
     results.append(_journal_check(directory))
@@ -967,9 +968,9 @@ def _addons_group_checks(context: DoctorContext) -> list[CheckResult]:
         list[CheckResult]
             The results.
     """
-    from sources.addons.discovery import ADDON_PATH_VARIABLE, DISABLE_ADDONS_VARIABLE
     from sources.addons.loader import run_disabled
     from sources.addons.project import machine_disabled
+    from sources.constants import ADDON_PATH_VARIABLE, DISABLE_ADDONS_VARIABLE
 
     env = context.services.env
     candidates: tuple[Any, ...] = tuple(context.services.candidates())

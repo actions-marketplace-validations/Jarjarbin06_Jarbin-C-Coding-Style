@@ -33,6 +33,15 @@ class UiOptions:
             Text of the Textual version warning (E4), shown again as a toast at first paint.
         rulesets : tuple[str, ...]
             `--ruleset` values (already validated): every check of the session runs with them (plan 22, SET-13).
+        startup_doctor : bool
+            Whether the start-up `doctor --offline` runs once per session (UIS-02); tests turn it off unless they
+            test it.
+        prefetch_tabs : bool
+            Whether the lazy tabs are mounted in the background once the UI is idle (tests mount them on first show
+            only).
+        pool_warning : str | None
+            Why the forkserver of the check workers could not start (`run_ui`, plan 26 section 5.3): the checks run
+            serial; shown as a toast at first paint.
     """
 
     root: Path | None = None
@@ -45,3 +54,6 @@ class UiOptions:
     config_error: str | None = None
     pin_warning: str | None = None
     rulesets: tuple[str, ...] = ()
+    startup_doctor: bool = True
+    prefetch_tabs: bool = True
+    pool_warning: str | None = None

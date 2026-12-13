@@ -13,13 +13,14 @@ a job summary and downloadable reports.
 - [Flag a rejected project](#flag-a-rejected-project)
 - [Upload SARIF to code scanning](#upload-sarif-to-code-scanning)
 - [Cache results between runs](#cache-results-between-runs)
+- [Use several cores](#use-several-cores)
 - [Use the JCCS action](#use-the-jccs-action)
 - [Limits](#limits)
 - [See also](#see-also)
 
 ## Before you start
 
-- The repository holds the C sources to check, and its `.JCCS/.jccs.ini` if you tuned the rules.
+- The repository holds the C sources to check, and its `.JCCS/jccs.ini` if you tuned the rules.
 - You know the **JCCS** version to install: a release of
   [jarbin-c-coding-style](https://pypi.org/project/jarbin-c-coding-style/) on **PyPI**. Read [CI trust model](ci-trust.md) before
   you gate pull requests from forks.
@@ -50,7 +51,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install jccs
-        run: pipx install --python python3.12 "jarbin-c-coding-style==3.0.0"
+        run: pipx install --python python3.12 "jarbin-c-coding-style==3.3.0"
       - run: jccs info --check-env
       - name: Run jccs
         id: jccs
@@ -143,7 +144,7 @@ Read them in a later step as `${{ steps.jccs.outputs.findings }}`, where `jccs` 
 
 ## Flag a rejected project
 
-Since 2.2.0, a project whose `.JCCS/.jccs.ini` sets [`[limits]`](../reference/configuration-file.md#limits), such as
+Since 2.2.0, a project whose `.JCCS/jccs.ini` sets [`[limits]`](../reference/configuration-file.md#limits), such as
 one created by `jccs init` with the `epitech` preset, gets a verdict in every channel of the job:
 
 - **Annotation:** after the summary line, `::error` when a severity is over its limit, `::notice` otherwise:
@@ -250,6 +251,21 @@ from pushes to the default branch only, so pull requests read a cache they could
 A cache from another **JCCS** version is cleared on the first run, so it needs no version in its key. Read
 [CI trust model](ci-trust.md#restore-the-cache-from-trusted-runs) before you change where the cache is saved from.
 
+## Use several cores
+
+Since 3.3.0, `jccs check` checks a large project in several worker processes, one per CPU the job may use
+(`--parallel auto`, the default). The report and the exit code do not depend on the number of workers.
+
+- **CPU quota:** **JCCS** counts the CPUs in the affinity mask of the process. A container limited by a CPU time
+  quota only (`docker run --cpus`) still sees every CPU of the host: set `-p` to the quota, such as `-p 2`.
+- **Reproducible timings:** to compare the duration of the check between runs, run it in one process:
+
+  ```bash
+  jccs check --ci -p 1 --report json:jccs.json
+  ```
+
+**GitHub**-hosted runners are virtual machines: every CPU of the machine is usable.
+
 ## Use the JCCS action
 
 The repository ships a composite action, [action.yml](../../action.yml). It sets up **Python** 3.12, installs
@@ -264,7 +280,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Jarjarbin06/Jarbin-C-Coding-Style@v3.0.0
+      - uses: Jarjarbin06/Jarbin-C-Coding-Style@v3.3.0
         with:
           fail-on: minor
           sarif: true
@@ -275,7 +291,7 @@ jobs:
 | `version`         | empty   | Version installed with **pipx**; empty installs the latest release             |
 | `path`            | empty   | Space-separated files or directories to check; empty checks the whole project  |
 | `root`            | `.`     | `--root`                                                                       |
-| `config`          | empty   | `--config`; empty uses the project `.JCCS/.jccs.ini`                           |
+| `config`          | empty   | `--config`; empty uses the project `.JCCS/jccs.ini`                            |
 | `fail-on`         | empty   | `--fail-on`; empty uses the configuration                                      |
 | `max-errors`      | empty   | `--max-errors`; empty uses the configuration                                   |
 | `changed-only`    | `auto`  | `--changed-only`; `auto` uses the pull request base, `none` checks everything  |
@@ -298,7 +314,7 @@ check without the cache.
   SARIF upload does not.
 - **Code scanning:** it needs a repository where code scanning is available. Private repositories may need
   **GitHub Advanced Security**.
-- **Gate strength:** a pull request can edit `.JCCS/.jccs.ini` in the same change. See
+- **Gate strength:** a pull request can edit `.JCCS/jccs.ini` in the same change. See
   [CI trust model](ci-trust.md) to protect the configuration.
 
 ## See also

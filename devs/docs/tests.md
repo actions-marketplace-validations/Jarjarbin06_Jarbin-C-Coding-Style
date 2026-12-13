@@ -5,7 +5,7 @@ Plans:   devs/plans/11-testing-and-quality-assurance.md, devs/plans/14-watch-and
          devs/plans/16-project-setup.md, devs/plans/07-automatic-fixing.md, devs/plans/08-output-and-reporting.md,
          devs/plans/ui/11-testing.md, devs/plans/22-rulesets.md, devs/plans/19-public-api.md,
          devs/plans/21-extension-registries.md, devs/plans/18-addon-system.md
-Checked: 2026-12-11
+Checked: 2026-12-12
 
 The development test suite: JarTest groups under `tests/`, how they are collected and run, and how to add tests,
 groups and areas.
@@ -135,33 +135,33 @@ Global groups test `sources/` top-level modules; areas test one layer each.
 
 ### 5.2 JT_ANALYSIS
 
-| Group     | Tests                                                                                                                    |
-|-----------|--------------------------------------------------------------------------------------------------------------------------|
-| `Source`  | File kinds, line splitting and ends of line, decoding, visual columns                                                    |
-| `Lexer`   | Lossless tokenisation, positions, directives, comments, strings, splices                                                 |
-| `Parser`  | Syntax tree: functions, declarations, statements, records, error recovery                                                |
-| `Project` | `build_project_context`: files, cross-file typedef names, indexes                                                        |
-| `Facts`   | `FileFacts` JSON round trip, lexical names, lazy units, dependency digest, facts-only context gives the same diagnostics |
+| Group     | Tests                                                                                                                            |
+|-----------|----------------------------------------------------------------------------------------------------------------------------------|
+| `Source`  | File kinds, line splitting and ends of line (fast path equal to the general one), decoding, visual columns                       |
+| `Lexer`   | Lossless tokenisation, positions, directives, comments, strings, splices                                                         |
+| `Parser`  | Syntax tree: functions, declarations, statements, records, error recovery                                                        |
+| `Project` | `build_project_context`: files, cross-file typedef names, indexes; `release` of a C or language unit (built again, failure kept) |
+| `Facts`   | `FileFacts` JSON round trip, lexical names, lazy units, dependency digest, facts-only context gives the same diagnostics         |
 
 ### 5.3 JT_RULES
 
-| Group                 | Tests                                                                                                 |
-|-----------------------|-------------------------------------------------------------------------------------------------------|
-| `Ini`                 | Strict INI reader: sections, values, code lines, errors with line numbers                             |
-| `Arguments`           | Rule argument types, `@argument` references, conversions                                              |
-| `Loader`              | `.ini` rule schema: defaults, full rule, errors and hints, schemas 2 to 4                             |
-| `Catalog`             | Built-in rules load, selectors and aliases                                                            |
-| `Rulesets`            | Set files, prefixes, unique codes, default set, one set per language, errors                          |
-| `Selection`           | `--ruleset`, `[rulesets]`, single rules of other sets, custom rules, groups                           |
-| `Linux`               | Identity, examples, a clean and a sample project of the 32 rules of `linux`                           |
-| `Gnu`                 | Identity, categories, examples and a sample project of the 49 rules of `gnu`                          |
-| `Primitives`          | Check primitives on small sources (text, tokens, layout)                                              |
-| `Primitives_Extended` | Structural primitives, GNU parameters, virtual fields, comment and scope checks                       |
-| `Primitives_Kernel`   | Primitives of the `linux` set: tabs, token gaps, braces, constructs, macros                           |
-| `Rationales`          | Rationale and advice of every built-in rule (plan 15 §11), `INTERNAL_CODES`                           |
-| `Registry`            | `Registry`: register, freeze, duplicates, resolution order, suggestions, vanilla primitives           |
-| `Schema4`             | `[rule] language`, `requires`, `[standard]`, qualified `kind`, schemas 2 and 3                        |
-| `Selectors`           | `jccs:*`, `project:*`, `language:<name>`, unselected sets, unknown language                           |
+| Group                 | Tests                                                                                                                                   |
+|-----------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
+| `Ini`                 | Strict INI reader: sections, values, code lines, errors with line numbers                                                               |
+| `Arguments`           | Rule argument types, `@argument` references, conversions                                                                                |
+| `Loader`              | `.ini` rule schema: defaults, full rule, errors and hints, schemas 2 to 4                                                               |
+| `Catalog`             | Built-in rules load, selectors and aliases; addon rule files kept per process, custom ones read again                                   |
+| `Rulesets`            | Set files, prefixes, unique codes, default set, one set per language, errors                                                            |
+| `Selection`           | `--ruleset`, `[rulesets]`, single rules of other sets, custom rules, groups                                                             |
+| `Linux`               | Identity, examples, a clean and a sample project of the 32 rules of `linux`                                                             |
+| `Gnu`                 | Identity, categories, examples and a sample project of the 49 rules of `gnu`                                                            |
+| `Primitives`          | Check primitives on small sources (text, tokens, layout); shared walk by kind, bytes pattern cache                                      |
+| `Primitives_Extended` | Structural primitives, GNU parameters, virtual fields, comment and scope checks                                                         |
+| `Primitives_Kernel`   | Primitives of the `linux` set: tabs, token gaps, braces, constructs, macros                                                             |
+| `Rationales`          | Rationale and advice of every built-in rule (plan 15 §11), `INTERNAL_CODES`                                                             |
+| `Registry`            | `Registry`: register, freeze, duplicates, resolution order, suggestions, vanilla primitives                                             |
+| `Schema4`             | `[rule] language`, `requires`, `[standard]`, qualified `kind`, schemas 2 and 3                                                          |
+| `Selectors`           | `jccs:*`, `project:*`, `language:<name>`, unselected sets, unknown language                                                             |
 | `PrimitiveLanguages`  | Defaults of `languages`, generic primitives, layer per target, vocabulary of an addon language, refusals, `fix = safe` without verifier |
 
 The registry and schema 4 groups of plan 21 §9:
@@ -216,16 +216,19 @@ The primitive groups of the `linux` and `gnu` sets (`devs/docs/sources/rules.md`
 
 ### 5.4 JT_ENGINE
 
-| Group         | Tests                                                                                                                                                                                                                               |
-|---------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `Plan`        | Active plan: default selection, enable/disable, `--only`, overrides                                                                                                                                                                 |
-| `Runner`      | `run_plan`: targets and file kinds, crash isolation, de-duplication, fingerprints; outcome of `jccs/analysis-error`                                                                                                                 |
-| `Examples`    | Every `[example:*]` of every built-in rule, findings and fixes (`engine/examples.py`)                                                                                                                                               |
-| `Project`     | Globs, discovery (git, walk, ignored root), `read_project_files`, `.JCCS` creation, root and config, schema 2 and `[limits]`, limits verdict, `check_project`                                                                       |
-| `Cache`       | `CacheStore` round trip, mismatch wipe, corrupted file, unwritable directory, lock, pruning; `engine_fingerprint`, `run_fingerprint` with addons, `analysis_settings`; codec                                                        |
-| `Incremental` | Cold, warm and uncached runs equal; invalidation by content, typedef, new caller, settings, rename; spanning check; `--stdin`, corrupted and read-only cache (crash entries refused); stable setting texts; hints hash per language |
-| `AddonPlan`   | `build_plan` with addons: checked languages, `language_layer`, the ruleset of an addon language, skipped packages and their selectors, `[rulesets]` values of addons                                                                |
-| `Insights`    | Score formula vectors, grades, counted and review counts; status line, atomic write, never creates `.JCCS/`; global directory resolution, store write, read, prune and forget, private modes, unusable stores, git metadata         |
+| Group         | Tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+|---------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Plan`        | Active plan: default selection, enable/disable, `--only`, overrides; `CheckSelection` against the check-by-check filter, memoised per path and kind                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `Runner`      | `run_plan`: targets and file kinds, crash isolation, de-duplication, fingerprints; outcome of `jccs/analysis-error`; files one by one (`on_file`, one crash per check); `compile_message` and messages same as `string.Formatter`; `execute_plan(selection=...)`; units dropped after their file and rebuilt (`FileLoop.kept`)                                                                                                                                                                                                                                              |
+| `Examples`    | Every `[example:*]` of every built-in rule, findings and fixes (`engine/examples.py`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `Project`     | Globs, discovery (git, walk, ignored root), `read_project_files`, `.JCCS` creation, root and config, schema 2 and `[limits]`, limits verdict, `check_project`                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `Cache`       | `CacheStore` round trip, mismatch wipe, corrupted file, unwritable directory, lock, pruning; `engine_fingerprint`, `run_fingerprint` with addons, `analysis_settings`; codec                                                                                                                                                                                                                                                                                                                                                                                                |
+| `Incremental` | Cold, warm and uncached runs equal; invalidation by content, typedef, new caller, settings, rename; spanning check; `--stdin`, corrupted and read-only cache (crash entries refused); stable setting texts; hints hash per language; `PlanSigner.applicable` with include/exclude and overrides; `remember_project` after dropped units                                                                                                                                                                                                                                     |
+| `AddonPlan`   | `build_plan` with addons: checked languages, `language_layer`, the ruleset of an addon language, skipped packages and their selectors, `[rulesets]` values of addons                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `Insights`    | Score formula vectors, grades, counted and review counts; status line, atomic write, never creates `.JCCS/`; global directory resolution, store write, read, prune and forget, private modes, unusable stores, git metadata                                                                                                                                                                                                                                                                                                                                                 |
+| `Forecast`    | `estimate_run` (file sizes, last run, cache), `describe_duration`, `long_run_warning` threshold and text; `check_project` `on_forecast` with targets, `include`, warm cache, never under `--stdin`                                                                                                                                                                                                                                                                                                                                                                          |
+| `Progress`    | `CheckProgress` percent and text; `check_project` `on_progress`: `Reading`, `Parsing`, `Checking` counts, targets, warm and changed cache, same diagnostics                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `Pool`        | `resolve_workers` (auto, thresholds, explicit count, `--stdin`), `make_batches`; serial and pool reports identical on 60 C files, on a Python project (skipped without `jccs_python`) and on a C++ project whose index the pool links once before the fork (skipped without `jccs_cpp`); crash merge, analysis errors, progress paths once, worker process crash (`jccs:pool`, data shape of a serial crash); `forkserver` workers (plan 26 §5.3): same report as serial and fork on 60 C files and a Python project, `rebuild_run`, a project changed on disk checked by the parent, refusals of `rebuild_loop`, unpicklable candidates and `PoolStart.SERIAL` run serial |
 
 ### 5.5 JT_FIXERS
 
@@ -245,7 +248,7 @@ checks are not here: they go through the command line in `JT_APPLICATION_JCCS_Do
 
 | Group       | Tests                                                                                                                                      |
 |-------------|--------------------------------------------------------------------------------------------------------------------------------------------|
-| `Presets`   | Preset reader, any `.jccs.ini` key, default rendering unchanged, `extends`, refusals, listing, built-in presets, `epitech`, `linux`, `gnu` |
+| `Presets`   | Preset reader, any `jccs.ini` key, default rendering unchanged, `extends`, refusals, listing, built-in presets, `epitech`, `linux`, `gnu`  |
 | `Hooks`     | Git hook script, existing-hook table, backups and atomic writes, step lines, root `.gitignore`, wizard answers                             |
 | `PreCommit` | `.pre-commit-config.yaml` creation and keep, insertion, refused layouts                                                                    |
 
@@ -266,17 +269,17 @@ preset) and `JT_linux_and_gnu_presets` (each selects its set, fails on `minor`, 
 | Group          | Tests                                                                                                                                                                                                           |
 |----------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `Entry`        | `main`: usage, help, version, paths, completion flag, error format, subcommand registry                                                                                                                         |
-| `Check`        | `jccs check`: exit codes, console levels, `--min-severity`, paths and selection, usage errors, limits outputs, logs, result cache (config keys, flags, directory resolution, `--paths`, runs, after `--fix`)    |
+| `Check`        | `jccs check`: exit codes, console levels, `--min-severity`, paths and selection, usage errors, limits outputs, logs, result cache (keys, flags, directory, `--paths`, runs, after `--fix`), long-run warning, progress line |
 | `Rule`         | `jccs rule`: INI editor, skeleton, every action                                                                                                                                                                 |
 | `Completion`   | Generated bash, zsh and fish scripts, executed in the real shells when installed; descriptions; backup names; preset names; `explain` codes; `--on-change` command names; addon names, rules, categories and rulesets; zsh also inside compinit (`zsh/zpty`) |
-| `Formats`      | Report formats, `--report`, fingerprints, GitHub selection under `--ci`                                                                                                                                         |
+| `Formats`      | Report formats, `--report`, fingerprints (single pass against a direct computation), GitHub selection under `--ci`                                                                                              |
 | `Fix`          | `--fix`, `--diff`, journal, `--rollback`, usage errors                                                                                                                                                          |
 | `Info`         | `jccs info`: every query, JSON and plain output, build info, schema contract, check-env                                                                                                                         |
 | `Test`         | `jccs test`: list, filter, formats, seed, failures and timeout                                                                                                                                                  |
 | `Integrations` | `--changed-only` in real git repositories, `--stdin-filelist`, `--stdin`, GitHub files                                                                                                                          |
 | `Update`       | `jccs update` with a fake network and runner, real git remote for checkouts                                                                                                                                     |
 | `Prompt`       | `jccs prompt` usage; `check` writes `.JCCS/status` and skips `--ci`, `--diff`, `--stdin`; segment rules; snippets builtins only, run in bash, zsh, fish; p10k segment; 1000-hook budget                         |
-| `History`      | `check` recording and skips, project and global `history` and `limit` keys, warnings, `jccs history` table, `--since`, `--json`, `--graph`, `--metric`, `--projects`, `--forget`, refusals                      |
+| `History`      | `check` recording and skips, project and global `history` and `limit` keys, warnings, `jccs history` table, `--since`, `--json`, `--graph`, `--metric`, `--projects`, `--forget`, refusals, long-run estimate   |
 | `Explain`      | `jccs explain`: text, resolution steps, project values and warnings, examples and JSON, `--list`, refusals; `check --explain` text, JSON, SARIF, html, config key, refusal                                      |
 | `Stats`        | `jccs stats`: density, wording, Next block, check snapshot (kept, forgotten), no analysis, `--by`, `--top`, `--all-rows`, `--json`, `--graph`, `--fail-on`, `--min-severity`, `-r`, refusals                    |
 | `Score`        | `jccs score`: badge (deterministic SVG, grade colour, text widths), shields object, text equals the recorded score, trend, no analysis, `--json`, `--badge`, `--strict`, `--fail-under`, refusals               |
@@ -291,7 +294,7 @@ preset) and `JT_linux_and_gnu_presets` (each selects its set, fails on `minor`, 
 | `AddonTests`   | `jccs addons --test` on the official sample addon: pass, a failing example, failing and erroring self-test cases, a broken manifest, `--filter`, `--list` and JSON, JUnit file, refusals and machine disable; `check` and `check --fix` on a sample project |
 | `AddonRuns`    | `check`, `rule`, `explain` with a path addon: findings, JSON, `--only`, `[files]` assignment, cache, `--no-addons`, disabled elsewhere, no language left, missing addon, config refusals, custom rule           |
 | `AddonReports` | Reports, cache and history with a path addon: vanilla byte-identity, text header, JSON keys, SARIF extensions, JUnit and GitHub summary, HTML language filter, `--no-addons` markers, cache rebuilt on a new addon version, history and `stats --by language`, late `runs.addons` column |
-| `Migration`    | 2.x to 3.0.0: `.jccs.ini` schemas 1 and 2 refused, 2.x rule IDs in the config and in flags refused with the suggestion, 2.x presets refused                                                                     |
+| `Migration`    | 2.x to 3.0.0: `jccs.ini` schemas 1 and 2 refused, 2.x rule IDs in the config and in flags refused with the suggestion, 2.x presets refused                                                                      |
 
 Test IDs per group: `bin/jccs test --list --filter jartest/<AREA>/<Group>`.
 
@@ -428,11 +431,11 @@ Textual is in the `dev` dependency group, so `make tests` runs every group.
 | Group           | Tests                                                                                                     |
 |-----------------|-----------------------------------------------------------------------------------------------------------|
 | `Keymap`        | `sources/ui/keymap.py`: no conflict, overrides, a digit per tab, key display, `[ui] keys` parsing         |
-| `JobsModel`     | `sources/ui/jobs.py`: states of exit codes, lock groups, free limit, cancel rules, keys, output, input    |
+| `JobsModel`     | `sources/ui/jobs.py`: states of exit codes, lock groups, free limit, cancel rules, keys, output, input, check progress |
 | `ConsoleRunner` | `sources/ui/console/runner.py`: `ui` refused, leading `jccs`, groups, child commands, completion, history |
 | `Coverage`      | `sources/ui/controls.py`: every flag of every command has a control or is console-only (ui/00 gate)       |
-| `Shell`         | Disabled tabs, check at start, tab keys and clicks, overlays, console, state file, invalid config, size   |
-| `Check`         | Run settings and their argv, Run panel, presets, persistence, Overview tiles and banners                  |
+| `Shell`         | Disabled tabs, check at start, tab keys and clicks, overlays, console, state file, invalid config, size, check workers (forkserver start, serial fallback toast, no `os.fork` from a job thread) |
+| `Check`         | Run settings and their argv, Run panel, presets, persistence, Overview tiles and banners, long-run toast  |
 | `Findings`      | Filters, sort, groups, marks, summary, File screen, export dialog and parity with `--report`              |
 | `Fixes`         | Fix session decisions, apply, journals, rollback, diff views, Fix all                                     |
 | `Writes`        | Write invariants of plan 17 §9: journal, confirmation, hash guard, lock groups, reported results          |
@@ -448,19 +451,23 @@ Textual is in the `dev` dependency group, so `make tests` runs every group.
 
 Helpers (no tests), in `tests/JT/UI/`:
 
-| Helper                                      | Use                                                                          |
-|---------------------------------------------|------------------------------------------------------------------------------|
-| `helpers.py:FakeClock`                      | Monotonic and wall clock moved by the test                                   |
-| `helpers.py:StepExecutor`                   | Executor that runs job bodies when the test says so                          |
-| `helpers.py:FakeChild`, `FakeChildLauncher` | Child processes with scripted output and exit codes                          |
-| `helpers.py:temporary_global`               | Temporary `HOME` and `JCCS_GLOBAL_DIR`, never the real global directory      |
-| `helpers.py:make_project`                   | C project in a temporary directory, with or without `.JCCS/`                 |
-| `helpers.py:make_services`, `make_app`      | `Services` with in-memory streams, a `JccsApp` with the fakes given (UIQ-15) and addon candidates |
-| `helpers.py:run_pilot`                      | `asyncio.run` around `App.run_test` (120x40 by default), animations off      |
-| `helpers.py:screen_text`, `tree_snapshot`   | Text of the screen; file contents of folders for no-write checks             |
-| `fakes_check.py`, `fakes_fixes.py`          | `run_cli` (the command line for parity), reports, refusing fixers            |
-| `fakes_live.py`                             | `FakePoller`, `RecordingNotifier`, `FakeHookRunner`, `live_backend`          |
-| `fakes_system.py`                           | `FakeNetwork`, fake builds and install targets, reporting launchers          |
+| Helper                                         | Use                                                                                               |
+|------------------------------------------------|---------------------------------------------------------------------------------------------------|
+| `helpers.py:FakeClock`                         | Monotonic and wall clock moved by the test                                                        |
+| `helpers.py:StepExecutor`                      | Executor that runs job bodies when the test says so                                               |
+| `helpers.py:FakeChild`, `FakeChildLauncher`    | Child processes with scripted output and exit codes                                               |
+| `helpers.py:temporary_global`                  | Temporary `HOME` and `JCCS_GLOBAL_DIR`, never the real global directory                           |
+| `helpers.py:make_project`                      | C project in a temporary directory, with or without `.JCCS/`                                      |
+| `helpers.py:make_services`, `make_app`         | `Services` with in-memory streams, a `JccsApp` with the fakes given (UIQ-15) and addon candidates |
+| `helpers.py:run_pilot`                         | `asyncio.run` around `App.run_test` (120x40 by default), animations off                           |
+| `helpers.py:wait_for`, `wait_idle`, `show_tab` | Wait for a condition, for the end of jobs and mounts, for the mount of a shown tab                |
+| `helpers.py:screen_text`, `tree_snapshot`      | Text of the screen; file contents of folders for no-write checks                                  |
+| `fakes_check.py`, `fakes_fixes.py`             | `run_cli` (the command line for parity), reports, refusing fixers                                 |
+| `fakes_live.py`                                | `FakePoller`, `RecordingNotifier`, `FakeHookRunner`, `live_backend`                               |
+| `fakes_system.py`                              | `FakeNetwork`, fake builds and install targets, reporting launchers                               |
+
+`make_app` turns the start-up doctor off unless `startup_doctor=True`, never prefetches the lazy tabs, and sends
+copies to `helpers.COPIED`.
 
 `JT_UI_JCCS_Addons` uses the addon sandbox of `tests/JT/ADDONS/sandbox.py` (`fake_with_rules`, `minimal`): its
 candidates go to `Services.addon_candidates`, through `make_app(addon_candidates=...)` for pilots; the job services
@@ -470,6 +477,13 @@ with the same candidates. It never sees the addons installed on the machine.
 Run one group with `uv run python -m tests.JT.UI.JT_UI_JCCS_<Name>`, the area with `uv run python -m tests.JT.JT_UI`.
 `JCCS_UPDATE_SNAPSHOTS=1` rewrites the snapshots of `Visual` instead of comparing them.
 
+Every `pilot.pause()` walks every widget of the screen (about 800 with every tab mounted), so it costs about 50 ms:
+wait on a condition (`wait_for`, `wait_idle`) rather than adding pauses, and never wait for the end of the jobs
+while a job of the test is held (a `wait_idle` then lasts its whole 30 s timeout; `Visual.capture(idle=False)`).
+Lazy tabs (`TabPane.LAZY`) are mounted on their first show only: show a tab with `await helpers.show_tab(app, pilot,
+tab, sub_tab)` (it waits for the mount) before querying its widgets; `wait_idle` also waits for `mounts_pending`.
+`wait_for` polls with `asyncio.sleep(0.02)` and makes one `pilot.pause()` once the condition holds.
+
 ### 5.9 JT_LANG
 
 Aggregator `tests/JT/JT_LANG.py` (`JTT_JCCS_LANG`), registered in `tests/__main__.py` (plan 20, section 10).
@@ -478,7 +492,7 @@ Aggregator `tests/JT/JT_LANG.py` (`JTT_JCCS_LANG`), registered in `tests/__main_
 |------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `Kinds`    | `vanilla_kinds`, `resolve_names`, `registry_refusals`, `applies_to_values`, `applies_to_refusals`, `custom_rule_language`                                                                                                                                                                    |
 | `Assign`   | `vanilla_claims`, `claim_strengths`, `vanilla_wins_tie`, `files_entries`, `unchecked_languages`, `project_assignment`                                                                                                                                                                        |
-| `Frontend` | `frontend_identity`, `frontend_vocabulary`, `analyse_never_raises`, `c_frontend_matches_build_unit`, `make_frontend_text_unit`, `project_language_unit`, `vocabulary_lookups`, `frontend_with_settings`, `frontend_with_project_files`, `frontend_syntax_errors`, `project_analysis_failure` |
+| `Frontend` | `frontend_identity`, `frontend_vocabulary`, `analyse_never_raises`, `c_frontend_matches_build_unit`, `make_frontend_text_unit`, `project_language_unit`, `vocabulary_lookups`, `frontend_with_settings`, `frontend_with_project_files`, `frontend_syntax_errors`, `project_analysis_failure`, `context_view_shared_indexes` |
 | `Verifier` | `c_verifier_unchanged`, `default_structure`, `token_verifier`, `no_verifier_no_fix` (through `fix_file`, with Make and a test-only language)                                                                                                                                                 |
 | `Make`     | `make_set_rules`, `make_selectors`, `makefiles_checked_by_default`, `makefiles_follow_c_set`, `makefile_only_selection`                                                                                                                                                                      |
 | `Mixed`    | `mixed_demo_contracts`, `mixed_one_report`, `mixed_settings_reach_frontend`, `mixed_project_files`, `mixed_syntax_errors`, `mixed_analysis_error`, `mixed_hints_error`, `mixed_generic_fix`                                                                                                  |
@@ -514,6 +528,11 @@ Aggregator `tests/JT/JT_API.py` (`JTT_JCCS_API`), registered in `tests/__main__.
   removes every trace on exit. `FAKE_FILES` is a small sound addon, `jt_api_fake`, that imports only `jccs_api`: a
   text-only language `fake`, one primitive, one fixer, one error, one self-test case and a ruleset `fakeset` of the
   vanilla language `make`; `overrides` replaces or removes files to build broken variants.
+- `fake_addon.py` also holds two context managers used by the `API` and `ADDONS` groups. `restored_imports()` restores
+  `sys.path` on exit and forgets the modules imported from the entries added meanwhile (the official sample addon,
+  imported from `addons/jccs-sample/` by `fixture_addons`, never stays in `sys.path` or `sys.modules`); modules of
+  entries already on `sys.path` stay cached, so JCCS classes keep their identity. `environment(**values)` sets or
+  removes variables of `os.environ` and restores them on exit.
 - `JT_import_is_light` runs `import jccs_api` in a subprocess from the repository root.
 
 ### 5.11 JT_ADDONS
@@ -541,6 +560,9 @@ imported modules and their `sys.path` entries:
 | `sample_copy(edits=)`                              | A copy of `addons/jccs-sample` under a new package name, with text edits (broken variants)    |
 | `candidates(*directories)`                         | The `AddonCandidate`s of some directories, as `path_candidates` reads them                    |
 
+The text edits of `fake(replace=)` and `sample_copy(edits=)` raise `ValueError` when an old text is not found, so a
+broken variant never silently tests the sound addon.
+
 Tests pass the candidates through `Services(addon_candidates=...)` or set `JCCS_ADDON_PATH` in the environment of
 `run_main`; neither touches the real Python environment. `JT_APPLICATION_JCCS_Addons`,
 `JT_APPLICATION_JCCS_AddonRuns`, `JT_APPLICATION_JCCS_AddonTests` and `JT_ENGINE_JCCS_AddonPlan` use the same sandbox.
@@ -567,6 +589,15 @@ JTT_JCCS / JTT_JCCS_CLI / JTT_JCCS_CLI_Parser / JT_is_flag_token
 Each segment is the group name without its parent's name (`sources/subcommands/test/runner.py:_segment`). Each test
 runs in a fresh `Benchmark` (`sources/subcommands/test/runner.py:jartest_call`), with its output captured and from the
 repository root. A group or test added under `tests/` is therefore visible to `jccs test` with no change.
+
+A test that needs a tool declares it after `fetch()` with `tests/JT/helpers.py:require(group, "JT_<name>",
+program_command("git"))` (or `module_command("textual")`): it sets the JarTest context of the test with those setup
+commands. When one fails, the test is not run and is reported `SKIP` with the command, by `python -m tests` (JarTest)
+and by `jccs test` (`jartest_call` returns `STATUS_SKIPPED`; the environment the context set is restored). A test that
+its group marked with `Benchmark.skip()` is `SKIP` too. `SKIP` never fails a run (exit 0); it is counted in the summary
+line (`, <n> skipped`), the JSON report (`summary.skipped`, `status: "skipped"`, `TEST_REPORT_VERSION` 2) and JUnit
+(`skipped`). Tests that skip only part of their checks (one shell of several) keep a visible
+`Assertion(True, "<what> skipped: <why>")`.
 
 ## 7. Shared helpers
 

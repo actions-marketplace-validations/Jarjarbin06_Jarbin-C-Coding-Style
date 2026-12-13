@@ -7,6 +7,7 @@ from jccs_api.analysis import SourceFile
 from jccs_api.frontend import LanguageIndex
 from jccs_cpp.facts import resolve_include, transitive_includes
 from jccs_cpp.frontend import CppFrontend
+from jccs_cpp.unit import CppUnit, project_memo
 
 from ..helpers import source, suite_exit_code
 
@@ -78,8 +79,9 @@ def JT_index_content() -> None:
 
 def JT_dependency_digest() -> None:
     """
-        The dependency digest of a file changes with its transitively included headers and the files of its base
-        classes, and is empty for a file that depends on nothing.
+        The dependency digest of a file changes with its transitively included headers, the files of its base classes
+        and the files of the classes it defines members of (included or not), and is empty for a file that depends on
+        nothing.
 
         Returns
         ----------
@@ -148,6 +150,70 @@ def JT_dependency_digest() -> None:
     second: str = CppFrontend().dependency_digest("src/shape.cpp", Project(changed))
     Assertion(first != "" and first != second, "the digest follows the included headers")
     Assertion.eq(CppFrontend().dependency_digest("include/lib/base.hpp", Project(PROJECT)), "", "no dependency")
+    unincluded: dict[str, str] = {
+        **PROJECT,
+        "src/circle.hpp": "#pragma once\nnamespace lib { class Circle : public Base {}; }\n",
+        "src/draw.cpp": "namespace lib { void Shape::Draw() {} }\n",
+    }
+    edited: dict[str, str] = {**unincluded, "include/lib/base.hpp": changed["include/lib/base.hpp"],
+                              "include/lib/shape.hpp": PROJECT["include/lib/shape.hpp"].replace("void Draw();", "void Draw(); void Fill();")}
+    for path, reason in (("src/circle.hpp", "base class"), ("src/draw.cpp", "class of an out-of-class member")):
+        before: str = CppFrontend().dependency_digest(path, Project(unincluded))
+        after: str = CppFrontend().dependency_digest(path, Project(edited))
+        Assertion(before != "" and before != after, f"the digest follows the file of the {reason}, not included")
+
+
+def JT_unit_nodes_memoised() -> None:
+    """
+        `CppUnit.nodes` gives the nodes of the kinds asked in source order, the same as a walk of the tree, built once
+        per unit and kinds (whatever their order), as a new list on every call.
+
+        Returns
+        ----------
+        None
+            Nothing.
+    """
+    frontend: CppFrontend = CppFrontend()
+    file: SourceFile = source(PROJECT["include/lib/shape.hpp"], "include/lib/shape.hpp")
+    unit: CppUnit = frontend.analyse(file, frontend.hints((file,), {}))
+    walked: list[Any] = [node for node in unit.tree.walk() if node.kind in ("class_definition", "namespace_definition")]
+    first: list[Any] = unit.nodes("class_definition", "namespace_definition")
+    Assertion(len(walked) == 2 and first == walked, "nodes of two kinds, in source order")
+    Assertion(unit.nodes() == list(unit.tree.walk()), "every node without kinds")
+    first.clear()
+    Assertion(unit.nodes("namespace_definition", "class_definition") == walked, "a new list per call, kinds in any order")
+    Assertion(set(unit.memo) == {"nodes:", "nodes:class_definition,namespace_definition"}, "one memo entry per kinds")
+
+
+def JT_project_memo() -> None:
+    """
+        `project_memo` builds a model once per project (the context behind the view, or the view itself) and builds it
+        again for another project.
+
+        Returns
+        ----------
+        None
+            Nothing.
+    """
+    calls: list[int] = []
+
+    def build() -> int:
+        """
+            Count the builds.
+
+            Returns
+            ----------
+            int
+                The build number.
+        """
+        calls.append(len(calls))
+        return len(calls)
+
+    first: SimpleNamespace = SimpleNamespace(context=object())
+    same: SimpleNamespace = SimpleNamespace(context=first.context)
+    Assertion((project_memo(first, "model", build), project_memo(same, "model", build)) == (1, 1), "one build per project")
+    Assertion(project_memo(first, "other", build) == 2, "one build per key")
+    Assertion(project_memo(SimpleNamespace(context=object()), "model", build) == 3, "a new project builds again")
 
 
 # ---------------------------------------------------------------------------

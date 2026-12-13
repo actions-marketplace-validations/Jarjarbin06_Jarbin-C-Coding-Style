@@ -2,7 +2,7 @@
 
 The official **Python** addon of **JCCS**: the language `python` on the standard `tokenize` and `ast` modules, and
 three rulesets that each hold only what their own guide states: **PEP 8**, the **Google Python Style Guide** and
-**PEP 257**. It requires **JCCS** 3.0 or later (`jarbin-c-coding-style>=3.0,<4`) and **Python** 3.12 or later.
+**PEP 257**. It requires **JCCS** 3.3 or later (`jarbin-c-coding-style>=3.3,<4`) and **Python** 3.12 or later.
 
 ## Contents
 
@@ -43,7 +43,7 @@ An installed addon is used only by the projects that enable it. The quickest way
 jccs init --preset python:pep8 --yes
 ```
 
-Or enable it by hand in `.JCCS/.jccs.ini`:
+Or enable it by hand in `.JCCS/jccs.ini`:
 
 ```ini
 [jccs]
@@ -104,7 +104,7 @@ jccs check
 ```
 
 ```text
-Addons: python 1.0.0
+Addons: python 1.1.0
 
 app.py:1:1: minor [PYPEP8-P801] missing docstring in public module 'app.py'
 app.py:2:1: minor [PYPEP8-E302] expected 2 blank lines, found 0
@@ -127,7 +127,7 @@ Result: PASSED (0 finding(s) >= major within max_errors 0)
 ## Combine rulesets
 
 A project selects one ruleset per language, and adds the rules of another one by name. To check **PEP 8** and the
-docstrings of **PEP 257**, start from `python:pep8` and enable the `pep257` rules in `.JCCS/.jccs.ini`:
+docstrings of **PEP 257**, start from `python:pep8` and enable the `pep257` rules in `.JCCS/jccs.ini`:
 
 ```ini
 [rulesets]
@@ -153,7 +153,7 @@ Result: FAILED (6 finding(s) >= minor exceeded max_errors 0)
 
 ## Settings
 
-Keys of `[addon:python]` in `.JCCS/.jccs.ini`:
+Keys of `[addon:python]` in `.JCCS/jccs.ini`:
 
 | Key                 | Type | Default                              | Meaning                                                      |
 |---------------------|------|--------------------------------------|--------------------------------------------------------------|
@@ -207,7 +207,8 @@ PYTHONPATH=. uv run --project ../.. python scripts/generate_docs.py
 The first command runs the suite of the addon, the second regenerates `docs/rules/` (the suite fails when the pages
 are out of date). The suite runs each ruleset, the presets and `--fix` end to end on small projects, and compares the
 aliased rules with **pycodestyle**, **pep8-naming** and **pydocstyle** when they are installed
-(`pip install 'jccs-python[dev]'`); otherwise that group is skipped. `scripts/bench.py` measures the frontend speed and the manifest import time. In the **JCCS**
+(`pip install 'jccs-python[dev]'`); the comparison with a tool that is not installed is skipped and names it, the
+others still run. `scripts/bench.py` measures the frontend speed and the manifest import time. In the **JCCS**
 repository, `make tests-addons` runs this suite.
 
 ## See also

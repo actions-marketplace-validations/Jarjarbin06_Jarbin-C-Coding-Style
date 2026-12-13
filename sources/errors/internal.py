@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from sources.enums import ExitCode
 from sources.errors.base import JccsError
 
@@ -40,4 +42,56 @@ class CacheCodecError(InternalError):
         ----------
         exit_code : ExitCode
             Always ExitCode.INTERNAL.
+    """
+
+
+class RegistryError(ValueError):
+    """
+        A name registered twice, registered after the freeze, or looked up but unknown.
+        (ValueError)
+
+        Attributes
+        ----------
+        suggestions : tuple[str, ...]
+            Close qualified names, for an unknown name.
+    """
+
+    def __init__(self, message: str, suggestions: Sequence[str] = ()) -> None:
+        """
+            Create the error.
+
+            Parameters
+            ----------
+            message : str
+                What went wrong.
+            suggestions : Sequence[str]
+                Close qualified names.
+
+            Returns
+            ----------
+            None
+                Nothing.
+        """
+        super().__init__(message)
+        self.suggestions: tuple[str, ...] = tuple(suggestions)
+
+
+class GenerationError(Exception):
+    """
+        The code holds something the generator cannot document (an example that does not parse, a sample rule that
+        does not exist, a new enum member without text).
+        (Exception)
+    """
+
+
+class PoolRebuildError(RuntimeError):
+    """
+        A `forkserver` worker of the process pool could not rebuild the run state of the check (plan 26, section
+        5.3): the project changed on disk since the check started, or rebuilding it raised. Sent back to the checking
+        process, which then checks the files of the batch itself. Never shown to the user.
+        (RuntimeError)
+
+        Attributes
+        ----------
+        (none)
     """

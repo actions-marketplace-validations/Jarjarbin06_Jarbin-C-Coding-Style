@@ -104,10 +104,8 @@ The manifest is an `Addon` object in a module that stays cheap to import: the he
 
 ```python
 from jccs_api import Addon, ConfigKey, Language, ref
+from jccs_sample.constants import DEFAULT_MAX_STATEMENTS, MAX_STATEMENTS_KEY
 
-
-# Default of the `max_statements` key of `[addon:sample]` (also read by the primitive when the key is absent).
-DEFAULT_MAX_STATEMENTS: int = 20
 
 # The manifest.
 ADDON: Addon = Addon(
@@ -131,7 +129,7 @@ ADDON: Addon = Addon(
     rulesets="rulesets",
     presets="presets",
     config=(
-        ConfigKey("max_statements", "int", default=DEFAULT_MAX_STATEMENTS, minimum=1, description="Most statements in one sample file."),
+        ConfigKey(MAX_STATEMENTS_KEY, "int", default=DEFAULT_MAX_STATEMENTS, minimum=1, description="Most statements in one sample file."),
     ),
     validate_settings=ref("jccs_sample.settings:validate_settings"),
     errors=ref("jccs_sample.errors"),
@@ -139,6 +137,8 @@ ADDON: Addon = Addon(
 )
 ```
 
+- The constants that several modules share (`MAX_STATEMENTS_KEY`, `DEFAULT_MAX_STATEMENTS`, `KEYWORD_KIND`) live in
+  `jccs_sample/constants.py`, a module that imports nothing from the addon, so the manifest stays cheap to import.
 - `api=1` is the major version of `jccs_api` the addon is written for. Write `api=(1, <revision>)` when the addon
   needs names added later in the 3.x series.
 - `issues` is printed with every internal error of the addon, so that users report crashes to you.
@@ -287,7 +287,7 @@ Writing one enables the addon in `[addons] enable`. See [Use a preset of an addo
 
 ## Declare settings
 
-A setting is a key of the `[addon:<name>]` section of `.JCCS/.jccs.ini`, declared by a `ConfigKey` of the manifest.
+A setting is a key of the `[addon:<name>]` section of `.JCCS/jccs.ini`, declared by a `ConfigKey` of the manifest.
 **JCCS** checks the value with the declared type and limits, refuses unknown keys, and hands the typed values to the
 primitives:
 
@@ -324,7 +324,7 @@ from jccs_api.errors import ConfigError
 
 class SampleSettingsError(ConfigError):
     """
-        The `[addon:sample]` section of `.jccs.ini` holds a value the sample primitives cannot use.
+        The `[addon:sample]` section of `jccs.ini` holds a value the sample primitives cannot use.
         (ConfigError)
     """
 
@@ -341,11 +341,11 @@ jccs explain sample:E0001
 The first line of the docstring is the title, `advice` the fix, and `issues` of the manifest the link:
 
 ```text
-sample:E0001  The `[addon:sample]` section of `.jccs.ini` holds a value the sample primitives cannot use
+sample:E0001  The `[addon:sample]` section of `jccs.ini` holds a value the sample primitives cannot use
 Detection: internal
 
 Why
-  The `[addon:sample]` section of `.jccs.ini` holds a value the sample primitives cannot use.
+  The `[addon:sample]` section of `jccs.ini` holds a value the sample primitives cannot use.
 
 Fix
   Set max_statements in [addon:sample] to a whole number of 1 or more.
@@ -398,7 +398,7 @@ The output looks like this:
 Addons (jccs.addons entry points):
   sample  0.1.0  path  api 1  available  Sample language (*.smp): the template of JCCS addons.
 Vanilla languages: c, make.
-Enable an addon in .JCCS/.jccs.ini: [addons] enable = sample
+Enable an addon in .JCCS/jccs.ini: [addons] enable = sample
 ```
 
 `jccs addons --show <name>` prints what the manifest declares: languages and their project files, settings and their
@@ -453,7 +453,7 @@ Checking addons (jccs.addons entry points):
 
 ## Check a project with it
 
-1. In a scratch project, enable the addon in `.JCCS/.jccs.ini`:
+1. In a scratch project, enable the addon in `.JCCS/jccs.ini`:
 
    ```ini
    [jccs]

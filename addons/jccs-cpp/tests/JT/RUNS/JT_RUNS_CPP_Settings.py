@@ -28,7 +28,7 @@ def _refusal(config: str) -> ConfigError:
         Parameters
         ----------
         config : str
-            Content of `.JCCS/.jccs.ini`.
+            Content of `.JCCS/jccs.ini`.
 
         Returns
         ----------
@@ -44,7 +44,7 @@ def _refusal(config: str) -> ConfigError:
 
 def _preset(name: str) -> tuple[configparser.ConfigParser, str]:
     """
-        A preset of the addon, parsed, and its configuration sections as `.jccs.ini` text.
+        A preset of the addon, parsed, and its configuration sections as `jccs.ini` text.
 
         Parameters
         ----------
@@ -102,7 +102,9 @@ def JT_valid_settings() -> None:
         None
             Nothing.
     """
-    for config in ("", "[addon:cpp]\nproject_name = my-lib\n", "[addon:cpp]\nstandard = 11\n", "[addon:cpp]\nstandard = 23\n"):
+    configs: tuple[str, ...] = ("", "[addon:cpp]\nproject_name = my-lib\n", *(f"[addon:cpp]\nstandard = {standard}\n" for standard in ADDON.config[0].choices))
+    Assertion.eq(ADDON.config[0].choices, ("11", "14", "17", "20", "23"), "standards")
+    for config in configs:
         result: CheckResult = run_check(FILES, config, addons=(ADDON,))
         Assertion.eq(sorted(result.report.project.files), ["include/shapes.h", "src/shapes.cc"], config or "defaults")
 

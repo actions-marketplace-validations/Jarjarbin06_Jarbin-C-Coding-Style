@@ -22,6 +22,7 @@ print name
 |-----------------------------|--------------------------------------------------------------------------------------------------------|
 | `pyproject.toml`            | Distribution `jccs-sample`, entry point `sample = "jccs_sample.addon:ADDON"`                           |
 | `jccs_sample/addon.py`      | The manifest: language, lazy references, rulesets, presets, config key, settings validator             |
+| `jccs_sample/constants.py`  | Constants shared by several modules: `MAX_STATEMENTS_KEY`, `DEFAULT_MAX_STATEMENTS`, `KEYWORD_KIND`    |
 | `jccs_sample/frontend.py`   | Lossless tokenizer, `SampleFrontend` and its fix verifier                                              |
 | `jccs_sample/primitives.py` | `keyword_case` (tokens) and `statement_count` (reads `[addon:sample]`)                                 |
 | `jccs_sample/fixers.py`     | `lowercase_keyword`                                                                                    |
@@ -48,7 +49,7 @@ The addon imports `jccs_api` only, never `sources`.
 which work on every language whose frontend provides the layer they need: `SMP-S2` names the common token kind
 `punctuator`, which the sample vocabulary maps to its `symbol` tokens.
 
-`max_statements` is a key of `[addon:sample]` in `.jccs.ini` (default 20, minimum 1). The manifest names
+`max_statements` is a key of `[addon:sample]` in `jccs.ini` (default 20, minimum 1). The manifest names
 `jccs_sample.settings:validate_settings`, which JCCS calls when the configuration loads: a value that is not a whole
 number of 1 or more is refused with `sample:E0001` (exit code 3).
 

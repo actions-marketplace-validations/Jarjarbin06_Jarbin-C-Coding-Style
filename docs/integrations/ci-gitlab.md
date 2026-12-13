@@ -16,12 +16,13 @@ format. It works through its generic CI contract: `jccs check --ci`, a JUnit rep
 - [Gate or report only](#gate-or-report-only)
 - [Detect a rejected project](#detect-a-rejected-project)
 - [Cache results between pipelines](#cache-results-between-pipelines)
+- [Use several cores](#use-several-cores)
 - [Check the result](#check-the-result)
 - [See also](#see-also)
 
 ## Before you start
 
-- The project holds the C sources to check, and its `.JCCS/.jccs.ini` if you tuned the rules.
+- The project holds the C sources to check, and its `.JCCS/jccs.ini` if you tuned the rules.
 - The runner can reach **PyPI** to install **JCCS**.
 - You know the **JCCS** version to install: a release of
   [jarbin-c-coding-style](https://pypi.org/project/jarbin-c-coding-style/).
@@ -35,7 +36,7 @@ jccs:
   image: python:3.12
   variables:
     GIT_DEPTH: "0"
-    JCCS_VERSION: "3.0.0"
+    JCCS_VERSION: "3.3.0"
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -111,7 +112,7 @@ The job fails when `jccs check` exits with a non-zero code. Choose how strict it
 
 ## Detect a rejected project
 
-Since 2.2.0, when `.JCCS/.jccs.ini` sets [`[limits]`](../reference/configuration-file.md#limits), as the `epitech`
+Since 2.2.0, when `.JCCS/jccs.ini` sets [`[limits]`](../reference/configuration-file.md#limits), as the `epitech`
 preset of `jccs init` does, a severity over its limit fails the job with exit code `84`. The log then holds the
 `Limits (Epitech TA): REJECTED` line after the result, and `--ci` adds a line for scripts on standard error:
 
@@ -161,6 +162,21 @@ Since 2.1.0, `jccs check` can reuse the results of unchanged files. Under `--ci`
 The first pipeline of a branch starts with an empty cache. See
 [CI trust model](ci-trust.md#restore-the-cache-from-trusted-runs) for why the cache must not cross from untrusted
 branches to protected ones.
+
+## Use several cores
+
+Since 3.3.0, `jccs check` checks a large project in several worker processes, one per CPU the job may use
+(`--parallel auto`, the default). The report and the exit code do not depend on the number of workers.
+
+- **CPU quota:** **JCCS** counts the CPUs in the affinity mask of the process. A container limited by a CPU time
+  quota only (`docker run --cpus`) still sees every CPU of the host: set `-p` to the quota, such as `-p 2`.
+- **Reproducible timings:** to compare the duration of the check between pipelines, run it in one process:
+
+  ```bash
+  jccs check --ci -p 1 --report json:jccs.json
+  ```
+
+On a **Docker** executor, the `cpus` setting of the runner is such a quota.
 
 ## Check the result
 

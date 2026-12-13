@@ -87,7 +87,7 @@ From top to bottom:
 
 | Part              | Shows                                                                                            |
 |-------------------|--------------------------------------------------------------------------------------------------|
-| Header            | Version, project, run number, time and duration, verdict, limits, live mark, `addons off`, jobs, unread notices |
+| Header            | Version, project, run number, time and duration, verdict, limits, live mark, `addons off`, check progress, jobs, unread notices |
 | Tab bar           | The nine tabs, numbered `0` to `8`; short labels below 120 columns                               |
 | Sub-tab bar       | The sub-tabs of the current tab, when it has some                                                |
 | Tab content       | Tables, forms and views of the tab                                                               |
@@ -96,10 +96,12 @@ From top to bottom:
 
 - **Verdict:** `PASSED <n>`, `FAILED <n>` or `ERROR`, with `(stale)` when the files or the run settings changed
   since the run. `<n>` is the number of findings that count toward failure.
-- **Clicks:** a click on the verdict opens **Overview**, on the live mark toggles live mode, on the jobs opens the
-  jobs panel, on the project opens **Projects**, on `addons off` opens **Project** > **Addons**.
-- **Narrow terminals:** the header drops the jobs, the live mark, the duration, the time, the run number and
-  `addons off`, in that order, when the line is too long.
+- **Check progress:** while a check runs, the header shows its step and the files done, as `Checking 80/150 files
+  (53%)` (steps `Reading`, `Parsing`, `Checking`).
+- **Clicks:** a click on the verdict opens **Overview**, on the live mark toggles live mode, on the check progress or
+  the jobs opens the jobs panel, on the project opens **Projects**, on `addons off` opens **Project** > **Addons**.
+- **Narrow terminals:** the header drops the jobs, the live mark, the duration, the time, the run number,
+  `addons off` and the check progress, in that order, when the line is too long.
 - **Notices:** every message also goes to the notifications drawer (<kbd>N</kbd>). Opening it marks them read.
 
 Below 80 columns or 24 lines, the UI shows `Terminal too small: <width>x<height>, need 80x24. Resize the terminal;
@@ -116,7 +118,7 @@ nothing is lost.` until you resize the terminal.
 | `4` | Insights | History, Stats, Score                                 | Follow the recorded runs, the statistics, the score and the badge   |
 | `5` | Fixes    | Session, Journals                                     | Accept or skip each safe fix, apply them, roll back a fix run       |
 | `6` | Live     | -                                                     | Check again after every change, with a hook, notifications, exports |
-| `7` | Project  | Configuration, Init, Presets, Maintenance, Paths, Addons | Edit `.jccs.ini` and `config.ini`, set up, clean, see the addons |
+| `7` | Project  | Configuration, Init, Presets, Maintenance, Paths, Addons | Edit `jccs.ini` and `config.ini`, set up, clean, see the addons  |
 | `8` | System   | Doctor, Update, Self-test, Info, Shell, Logs          | Check and repair the installation, update, read the logs            |
 
 Tabs `1` to `6` are disabled without a project. Each tab is the screen of one or more commands:
@@ -197,7 +199,11 @@ With the mouse, click a tab, a button, a row or a header part. Drag over text to
 ## Run a check
 
 <kbd>r</kbd> runs `jccs check` on the project with the current run settings. A new check replaces the result of the
-previous one, and every tab follows the new result.
+previous one, and every tab follows the new result. The header shows the progress of the running check.
+Large checks use every core, like `jccs check`: the UI starts its worker processes once, when it opens, and a project
+with few files is checked in one process ([UI checks run on one core](../troubleshooting.md#ui-checks-run-on-one-core)).
+A check estimated to last 10 seconds or more shows a warning notification with the estimate when it starts, the one
+`jccs check` prints ([Check may take a while](../troubleshooting.md#check-may-take-a-while)).
 
 <kbd>R</kbd> opens the Run panel, a drawer with the options of `jccs check` in sections: Scope, Files, Rules,
 Overrides, Outcome, Display and Advanced. It shows the equivalent command line, and its keys are:
@@ -214,6 +220,9 @@ Overrides, Outcome, Display and Advanced. It shows the equivalent command line, 
 
 - **Display fields** (minimum severity, since last, group by, top) change the shown result at once, without a run.
 - **Analysis fields** (scope, files, rules, outcome) mark the result `(stale)` until the next run.
+- **Parallel workers** (Advanced section): `auto` by default, or a number of worker processes (`1` runs in one
+  process), as `--parallel` of `jccs check`. `0` or a word other than `auto` is refused in the field. The worker count
+  never changes the result, so a change does not mark it `(stale)`.
 - **Saved per project:** the UI keeps the run settings and presets of each project for the next session.
 - **Rule IDs:** the command line names rules by qualified ID, as `-R jccs:epitech/functions/*` and
   `-S jccs:epitech/functions/number_of_lines max_lines 30`. A saved setting with a 2.x rule ID is dropped when the
@@ -231,7 +240,7 @@ Each language has rulesets: C has `epitech` (the default), `linux` and `gnu`. A 
 1. The **Ruleset** field of the Run panel, for the next runs.
 2. `jccs ui --ruleset <[language=]set>`, for every check of the session: the Run panel, live mode, exports and
    **Insights**. The flag can be repeated; an unknown set stops the UI at start with exit code `2`.
-3. The `[rulesets]` section of `.JCCS/.jccs.ini`, else the default set of the language.
+3. The `[rulesets]` section of `.JCCS/jccs.ini`, else the default set of the language.
 
 The output of an unknown set looks like this:
 
@@ -252,7 +261,7 @@ The **Rules** tab follows the same choice: the chosen set is `selected`, the oth
 
 To change the set of the project, put the cursor on a package or a ruleset of the **Catalogue** and press `L` (or
 choose **Ruleset of** in the menu of the node). Choose the language when the package has several, then the set. The
-UI checks the file with the loader of `jccs check`, shows the diff of `.JCCS/.jccs.ini`, and writes it on **Save**:
+UI checks the file with the loader of `jccs check`, shows the diff of `.JCCS/jccs.ini`, and writes it on **Save**:
 
 ```diff
  [rulesets]
@@ -339,14 +348,14 @@ The buttons of the second row do the same; a button that cannot act now is dimme
   to install it:
 
   ```text
-  Addon ghost is enabled in .JCCS/.jccs.ini but not installed. Install it: uv pip install --python <python> jccs-ghost, or remove it from [addons] enable.
+  Addon ghost is enabled in .JCCS/jccs.ini but not installed. Install it: uv pip install --python <python> jccs-ghost, or remove it from [addons] enable.
   ```
 
   `<python>` is the Python interpreter of **JCCS**.
 
 - **Invalid addon:** its row reads `invalid: <reason>`, for example an addon written for another API. It cannot be
   enabled.
-- **Enable and Disable:** `e` adds the addon to `[addons] enable` of `.JCCS/.jccs.ini`. `d` removes it with
+- **Enable and Disable:** `e` adds the addon to `[addons] enable` of `.JCCS/jccs.ini`. `d` removes it with
   everything that only exists with it: its `[addon:<name>]` section, its languages in `[jccs] languages`,
   `[rulesets]` and `[files]`, and its rules in `[rules]`, `[override:<glob>]` and `[rule:<id>]`. Each change is
   checked with the loader of `jccs check`, then shown as a diff; **Save** writes the file, **Cancel** keeps the
@@ -391,7 +400,7 @@ Check refused: No language to check: fake needs an addon (addons are disabled: J
 
 ## Configurations from JCCS 2.x
 
-A `.jccs.ini` of schema 1 or 2, or one that names a 2.x rule ID such as `functions/number_of_lines`, is refused as by
+A `jccs.ini` of schema 1 or 2, or one that names a 2.x rule ID such as `functions/number_of_lines`, is refused as by
 `jccs check`. The UI opens **Project** > **Configuration** in the raw view, with this banner and the loader message:
 
 ```text
@@ -458,7 +467,8 @@ check --summary-only
 ## Jobs
 
 Each action of the UI is a job: a check, a write, an export, a console command. <kbd>J</kbd> opens the jobs panel,
-with the columns `#`, `State`, `Kind`, `Title`, `Started`, `Time` and `Result`, and the output of the selected job:
+with the columns `#`, `State`, `Kind`, `Title`, `Started`, `Time` and `Result`, and the output of the selected job.
+While a job runs, `Result` shows its progress, as `Checking [80/150] 53%`. Its keys:
 
 | Key              | Does                         |
 |------------------|------------------------------|
@@ -538,11 +548,13 @@ Every key is in [Configuration file](../reference/configuration-file.md#ui). The
 
 ## Limits
 
-- **Clipboard:** copies use the OSC 52 escape sequence. Some terminals disable it: the UI cannot tell, and the
-  notice says `Copied` anyway. Large rule payloads (over 64 KiB) are saved to a file instead.
+- **Clipboard:** copies use the clipboard tool of your session (`wl-copy`, `xclip`, `xsel`, `clip.exe` under WSL,
+  `termux-clipboard-set`, or the tmux buffer), then the OSC 52 escape sequence. Without any of them the UI cannot
+  tell, and the notice says `Copied` anyway (see
+  [Copy does not reach the clipboard](../troubleshooting.md#copy-does-not-reach-the-clipboard)). Large rule payloads
+  (over 64 KiB) are saved to a file instead.
 - **tmux:** inside **tmux**, the mouse needs `set -g mouse on` in your `~/.tmux.conf`. The keys work without it.
-- **Run panel:** the Baseline, Parallel workers and Timeout fields are shown but disabled, as the flags are not
-  available yet.
+- **Run panel:** the Baseline and Timeout fields are shown but disabled, as the flags are not available yet.
 - **One project at a time:** opening another project closes the current one.
 - **Crash:** the UI restores the terminal, prints `jccs: internal error: the traceback is in <file>`, and exits with
   exit code `1`. The file is `~/.JCCS-global/logs/ui-<time>.log`; **System** > **Logs** lists it.

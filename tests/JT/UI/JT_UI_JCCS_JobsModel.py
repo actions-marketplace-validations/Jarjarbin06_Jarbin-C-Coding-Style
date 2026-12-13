@@ -1,5 +1,6 @@
 import io
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import MappingProxyType
@@ -7,6 +8,7 @@ from types import MappingProxyType
 from jarbin_toolkit_jartest import Assertion, JarTest
 
 from sources.enums import ExitCode
+from sources.errors.ui import JobRefused
 from sources.services import Services
 from sources.ui.jobs import (
     FREE_PARALLEL,
@@ -16,7 +18,6 @@ from sources.ui.jobs import (
     JobInput,
     JobKind,
     JobManager,
-    JobRefused,
     JobResult,
     JobSpec,
     JobState,
@@ -146,7 +147,9 @@ def JT_jobs_states_of_exit_codes() -> None:
     """
     manager, executor, posted = _manager()
     expected: dict[ExitCode, JobState] = {ExitCode.OK: JobState.DONE, ExitCode.UPDATE_AVAILABLE: JobState.DONE,
-                                          ExitCode.FINDINGS: JobState.DONE, ExitCode.CONFIG: JobState.FAILED}
+                                          ExitCode.FINDINGS: JobState.DONE, ExitCode.INTERNAL: JobState.FAILED,
+                                          ExitCode.USAGE: JobState.FAILED, ExitCode.CONFIG: JobState.FAILED,
+                                          ExitCode.ENVIRONMENT: JobState.FAILED, ExitCode.TIMEOUT: JobState.FAILED}
     for code, state in expected.items():
         job: Job = manager.submit(_spec(JobKind.READ, code))
         executor.release(job.id)
@@ -285,7 +288,13 @@ def JT_jobs_check_waits_for_write() -> None:
     write_thread: threading.Thread = threading.Thread(target=executor.held.pop(writer.id))
     check_thread: threading.Thread = threading.Thread(target=executor.held.pop(checker.id))
     write_thread.start()
+    deadline: float = time.monotonic() + 5
+    while not manager._file_lock._writer and time.monotonic() < deadline:
+        time.sleep(0.001)
+    Assertion(manager._file_lock._writer, "the write did not take the file lock")
     check_thread.start()
+    check_thread.join(0.2)
+    Assertion.eq(order, [], "check ran while the write held the files")
     gate.set()
     write_thread.join(5)
     check_thread.join(5)
@@ -377,6 +386,41 @@ def JT_jobs_group_override() -> None:
     manager, executor, posted = _manager()
     job: Job = manager.submit(_spec(JobKind.CONSOLE, group=LockGroup.WRITE))
     Assertion.eq(job.group, LockGroup.WRITE, "console job group")
+
+
+def JT_jobs_check_progress() -> None:
+    """
+        A check job reports its file progress only when the step or the percentage changes; the header shows the
+        progress of the running check (`Checking 200/200 files (100%)`), not of other jobs or of a phase without
+        files, and the jobs panel adds the percentage.
+
+        Returns
+        ----------
+        None
+            Nothing.
+    """
+    from sources.constants import PROGRESS_CHECKING, PROGRESS_PARSING
+    from sources.engine.progress import CheckProgress
+    from sources.ui.backend.check import _job_progress
+    from sources.ui.jobs import JobProgress
+    from sources.ui.overlays.jobs_panel import job_result_text
+    from sources.ui.shell.bars import check_progress_text
+
+    job: Job = Job(1, _spec(JobKind.CHECK), LockGroup.ANALYSIS, JobState.RUNNING)
+    changes: list[JobProgress | None] = []
+    report: Callable[[CheckProgress], None] = _job_progress(JobContext(job, Services(io.StringIO(), io.StringIO(), io.StringIO(), MappingProxyType({}), Path.cwd()),
+                                                                       lambda changed: changes.append(changed.progress)))
+    for done in range(1, 201):
+        report(CheckProgress(PROGRESS_PARSING if done <= 100 else PROGRESS_CHECKING, done if done <= 100 else done - 100, 100))
+    Assertion.eq(len(changes), 200, "one change per percentage")
+    for done in (1, 1, 1):
+        report(CheckProgress(PROGRESS_CHECKING, 100, 100))
+    Assertion.eq(len(changes), 200, "same state reported again")
+    Assertion.eq(check_progress_text([job]), "Checking 100/100 files (100%)", "header")
+    Assertion.eq(job_result_text(job), "Checking [100/100] 100%", "jobs panel")
+    other: Job = Job(2, _spec(JobKind.READ), LockGroup.ANALYSIS, JobState.RUNNING, JobProgress("Checking", 1, 2))
+    phase: Job = Job(3, _spec(JobKind.CHECK), LockGroup.ANALYSIS, JobState.RUNNING, JobProgress("analyze"))
+    Assertion.eq((check_progress_text([other, phase]), check_progress_text([])), (None, None), "no file progress")
 
 
 # ---------------------------------------------------------------------------

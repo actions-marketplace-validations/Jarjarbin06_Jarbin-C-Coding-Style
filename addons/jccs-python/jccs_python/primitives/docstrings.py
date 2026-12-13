@@ -17,8 +17,8 @@ from types import MappingProxyType
 from typing import Any
 
 from jccs_api.primitives import ArgumentSpec, ArgumentType, CheckRun, Finding, Layer, Primitive, project_view
-from jccs_python.addon import ADDON, DEFAULT_TEST_FILES
-from jccs_python.frontend import PythonUnit
+from jccs_python.constants import ADDON_NAME, DEFAULT_TEST_FILES, PACKAGE_STEM, TEST_FILES_KEY
+from jccs_python.frontend import PythonUnit, unit_memo
 from jccs_python.tree import PythonNode
 
 
@@ -59,6 +59,9 @@ CLASS_SCOPES: frozenset[str] = frozenset({"class", "nested_class"})
 # Categories of files.
 FILE_SCOPES: frozenset[str] = frozenset({"module", "package"})
 
+# Key of the documentable items of a unit in its memo (`unit_memo`).
+DEFINITIONS_MEMO: str = "docstrings.definitions"
+
 # Default section indents of Google docstrings: items 2 or 4 spaces deeper than their header.
 DEFAULT_SECTION_INDENT: tuple[int, ...] = (2, 4)
 
@@ -70,9 +73,6 @@ CATEGORY_WORDS: Mapping[str, str] = MappingProxyType({
     "module": "module", "package": "package", "class": "class", "nested_class": "nested class", "function": "function",
     "nested_function": "nested function", "method": "method", "init": "__init__", "magic": "magic method",
 })
-
-# Module file of a package.
-PACKAGE_STEM: str = "__init__"
 
 # Name of the constructor.
 INIT_NAME: str = "__init__"
@@ -511,10 +511,28 @@ def _value_of(docstring: PythonNode) -> str:
     return ""
 
 
-def definitions(unit: PythonUnit) -> Iterator[Definition]:
+def definitions(unit: PythonUnit) -> tuple[Definition, ...]:
     """
         Every documentable item of a unit: the module, then its classes and functions in source order. Items inside a
-        chunk that did not parse are not in the tree, so they are not given.
+        chunk that did not parse are not in the tree, so they are not given. Built once per unit and shared by every
+        docstring check (`unit_memo`, plan 26, SPEED-01).
+
+        Parameters
+        ----------
+        unit : PythonUnit
+            The unit.
+
+        Returns
+        ----------
+        tuple[Definition, ...]
+            The items.
+    """
+    return unit_memo(unit, DEFINITIONS_MEMO, lambda: tuple(_build_definitions(unit)))
+
+
+def _build_definitions(unit: PythonUnit) -> Iterator[Definition]:
+    """
+        Every documentable item of a unit, computed (see `definitions`).
 
         Parameters
         ----------
@@ -1031,8 +1049,8 @@ class Docstrings(Primitive):
         view: Any = project_view(run)
         parameters: Mapping[str, Any] = run.parameters
         aspect: str = str(parameters["aspect"])
-        settings: Mapping[str, Any] = view.settings(ADDON.name)
-        test_files: tuple[str, ...] = tuple(settings.get("test_files", DEFAULT_TEST_FILES) or ())
+        settings: Mapping[str, Any] = view.settings(ADDON_NAME)
+        test_files: tuple[str, ...] = tuple(settings.get(TEST_FILES_KEY, DEFAULT_TEST_FILES) or ())
         for source in run.files:
             unit: Any = view.unit(source.path)
             if not isinstance(unit, PythonUnit):

@@ -72,10 +72,10 @@ def JT_e2e_verdict_equals_check() -> None:
                 return app.verdict_text(), app.session.last_exit_code, first_check(app).argv
             verdict, ui_code, argv = run_pilot(app, scenario)
             code, out, _ = run_cli(["check", "-r", str(root), "--no-history", "--no-log", "-f", "json"], env, root)
-            counted: int = json.loads(out)["summary"]["counted"] if "summary" in json.loads(out) else -1
+            counted: int = json.loads(out)["summary"]["counted"]
             Assertion.eq(ui_code, code, f"exit code of {argv}")
             Assertion(VERDICTS[code] in verdict, f"verdict {verdict!r} for exit {code}")
-            Assertion(counted < 0 or verdict.split()[-1] == str(counted), f"count of {verdict!r}, check counted {counted}")
+            Assertion.eq(verdict.split()[-1], str(counted), f"count of {verdict!r}, check counted {counted}")
 
 
 def JT_e2e_fix_journal_and_rollback() -> None:
@@ -127,7 +127,7 @@ def JT_e2e_live_change_runs() -> None:
     """
     with temporary_global() as env, tempfile.TemporaryDirectory() as directory:
         root: Path = make_project(Path(directory) / "demo", {"src/main.c": CLEAN_SOURCE})
-        (root / ".JCCS" / ".jccs.ini").write_text("[watch]\ninterval = 0.2\ndebounce = 0.1\n", encoding="utf-8")
+        (root / ".JCCS" / "jccs.ini").write_text("[watch]\ninterval = 0.2\ndebounce = 0.1\n", encoding="utf-8")
         app: Any = make_app(env, root)
 
         async def scenario(app: Any, pilot: Any) -> tuple[int, int, str]:

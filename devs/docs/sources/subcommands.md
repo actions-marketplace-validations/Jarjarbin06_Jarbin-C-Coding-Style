@@ -7,7 +7,7 @@ Plans:   devs/plans/01-core-architecture.md, devs/plans/02-cli-specification.md,
          devs/plans/14-watch-and-shell.md, devs/plans/05-configuration-system.md, devs/plans/15-explanations.md,
          devs/plans/16-project-setup.md, devs/plans/17-terminal-ui.md, devs/plans/ui/02-jobs-and-backend.md,
          devs/plans/18-addon-system.md
-Checked: 2026-12-11
+Checked: 2026-12-12
 
 The commands of JCCS: the dispatcher, the global actions, and one handler per subcommand (`check`, `watch`, `rule`,
 `info`, `test`, `update`, `explain`, `stats`, `score`, `history`, `doctor`, `init`, `prompt`, `ui`, `addons`).
@@ -60,7 +60,7 @@ streams and returns an `ExitCode`.
 | `explain/handler.py`   | `run_explain`, `_context` (project discovery, warnings), `_columns`                                          |
 | `stats/command.py`     | `StatsCommand`                                                                                               |
 | `stats/handler.py`     | `run_stats`                                                                                                  |
-| `stats/render.py`      | `render_stats` (text and `--graph`), `render_stats_json`, `SECTION_TITLES`                                   |
+| `stats/render.py`      | `render_stats` (text and `--graph`), `render_stats_json`                                                     |
 | `score/command.py`     | `ScoreCommand`                                                                                               |
 | `score/handler.py`     | `run_score`, `render_score`                                                                                  |
 | `history/command.py`   | `HistoryCommand`                                                                                             |
@@ -73,7 +73,7 @@ streams and returns an `ExitCode`.
 | `prompt/command.py`    | `PromptCommand`                                                                                              |
 | `prompt/handler.py`    | `run_prompt`                                                                                                 |
 | `ui/command.py`        | `UiCommand`                                                                                                  |
-| `ui/handler.py`        | `run_ui`, start-up checks, `install_command`, `has_project`, `UiUnavailableError`, crash log                 |
+| `ui/handler.py`        | `run_ui`, start-up checks, `start_check_workers`, `install_command`, `has_project`, `UiUnavailableError`, crash log |
 | `addons/command.py`    | `AddonsCommand`                                                                                              |
 | `addons/handler.py`    | `run_addons`, `AddonsContext`, `_action`, `_installed`, `_refuse_disabled`, `_check_rows`, `_run_tests`      |
 | `addons/render.py`     | `render_list_text`, `render_list_json`, `render_show_text`, `render_show_json`, `render_check_*`, `CheckRow` |
@@ -116,7 +116,7 @@ How flags reach a handler: the handler reads its own flags from `arguments.comma
 `check/handler.py:run_check`:
 
 1. `read_settings`: console level, verbosity, output format and destination, `--report` targets, CI mode, fixing
-   flags. Refuses unavailable flags (`UNAVAILABLE_FLAGS`: `--baseline`, `--parallel`, `--timeout`;
+   flags. Refuses unavailable flags (`UNAVAILABLE_FLAGS`: `--baseline`, `--timeout`;
    `FeatureUnavailableError`) and invalid combinations
    (K3: `--extreme-silent` with a machine format on stdout; K8: `--strict` with another `--fail-on`; K9: two writers
    on one destination; `--diff` with a non-text format; K20: `check_text_layout`, `--group-by` or `--top` without a
@@ -128,7 +128,9 @@ How flags reach a handler: the handler reads its own flags from `arguments.comma
    `--ruleset` values (`CheckOptions.rulesets`), the thresholds. `--strict` sets both `fail_on = info` and
    `strict_heuristics = True`. Cache fields: `--no-cache` sets `use_cache = False`; `--cache <dir>` sets
    `use_cache = True` and `cache_directory` (relative to the current directory); otherwise `--ci` sets
-   `use_cache = False`, and without any of them the config decides (`use_cache = None`). `--cache` and `--no-cache`
+   `use_cache = False`, and without any of them the config decides (`use_cache = None`). `--parallel` sets
+   `CheckOptions.parallel` (None for `auto` and without the flag, else N >= 1); with `--stdin` it is always `1`
+   (plan 26 §5.1; the engine enforces it too). `--cache` and `--no-cache`
    conflict in their `FlagSpec` (`sources/constants.py:CHECK_FLAGS`), so the parser refuses both together (exit `2`).
    K19: with `--interactive`, stdin and stdout MUST both be terminals (`Services.is_tty`), else `UsageError`
    `--interactive needs a terminal.` (exit `2`). With `--since-last`, `read_reference` reads the reference snapshot now,
@@ -136,7 +138,8 @@ How flags reach a handler: the handler reads its own flags from `arguments.comma
 3. Opens the run log (`sources/utils/logging.py:RunLog`) in `.JCCS/logs/` unless `--no-log`.
 4. `--rollback`: `_run_rollback` restores a fix journal and returns (no analysis).
 5. `sources/engine/api.py:check_project` analyses the project; `_trace_report` writes warnings and verbose traces,
-   including the `describe_cache` line: `cache: off`, `cache: unusable (<reason>), every file analysed`, or
+   including `workers: <n>` (`CheckReport.workers`, the processes actually used) and the `describe_cache` line:
+   `cache: off`, `cache: unusable (<reason>), every file analysed`, or
    `cache: <hits>/<total> file(s) from cache (<directory>[; read only][; <problem>])`. Cache problems are never
    warnings or errors.
 6. `--fix`: `_run_fix` calls `check/fixing.py:run_fixes` (with `make_asker` under `--interactive`, section 4.7;
@@ -152,8 +155,9 @@ How flags reach a handler: the handler reads its own flags from `arguments.comma
    (step 6 returns first), and never creates `.JCCS/`; a write error is ignored. When `check_project` raises a
    `JccsError` other than a usage error, `run_check` writes an error status (`error - - - <epoch> <scope>`) before
    re-raising.
-8. `sources/engine/api.py:hide_below` removes the diagnostics below `--min-severity` (lowered to `--fail-on`),
-   except counted and `jccs/` ones, and records the minimum and the hidden count in the report. The outcome is
+8. `sources/engine/api.py:hide_below` removes the diagnostics below `--min-severity` (counted ones included, since
+   3.3.0), except `jccs/` ones, and records the minimum, the hidden count and the hidden counted count
+   (`CheckReport.hidden_counted`, shown as `(N counted)` by the text summary) in the report. The outcome is
    already computed and does not change. Every output below sees the filtered report; `_trace_report` (step 5) and
    the `--diff` path (step 6) and the status (step 7) see the full one. With `--since-last`, `since_last_report`
    then keeps the new diagnostics only (section 4.6). Then the optional `observe(analysed, shown)` callback of
@@ -213,7 +217,7 @@ nothing, so it stores nothing. The fix engine itself never reads the cache.
 | `84`  | Findings above the threshold and budget, or a `[limits]` severity exceeded      |
 | `1`   | A check crashed                                                                 |
 | `2`   | Usage error                                                                     |
-| `3`   | Invalid `.jccs.ini`, `--config` or rule file                                    |
+| `3`   | Invalid `jccs.ini`, `--config` or rule file                                     |
 | `4`   | Missing root or path, git or stdin problem, write failure, rollback kept a file |
 | `130` | Ctrl-C during `--fix --interactive` (files finished before are written)         |
 
@@ -274,7 +278,7 @@ conflicts with `--stdin`, `--diff` and `--rollback` in its `FlagSpec`.
 
 ```text
 <path>:<line>:<col> [<code>] <message>
-<fix_hunk: unified diff of this fix alone, a/<path> b/<path>, CONTEXT_LINES (3), tabs shown as `→` and 3 spaces (TAB_MARK)>
+<fix_hunk: unified diff of this fix alone, a/<path> b/<path>, FIX_CONTEXT_LINES (3), tabs as `→` + 3 spaces (TAB_MARK)>
 Apply? [y]es [n]o [a]ll in file [A]ll [q]uit [?]help
 ```
 
@@ -321,7 +325,7 @@ accepted fixes.
 | `list`, `search`, `show`   | Nothing; text from `rule/render.py`, JSON from `sources/rules/payload.py`                                              |
 | `list_rulesets`            | Nothing; text or JSON of the rulesets                                                                                  |
 | `create`                   | A custom rule skeleton (`custom_rules.create_rule`), of the `--language` given                                         |
-| `set`, `enable`, `disable` | `.JCCS/.jccs.ini` through `_edit_config` (`sources/configs/editor.py:edit_config_file`)                                |
+| `set`, `enable`, `disable` | `.JCCS/jccs.ini` through `_edit_config` (`sources/configs/editor.py:edit_config_file`)                                 |
 | `delete`                   | Removes a custom rule file (`custom_rules.delete_rule`) and its settings (`rule_settings.reset_rule`)                  |
 | `reset`                    | Re-renders a custom rule skeleton in the rule's language (`custom_rules.reset_rule_file`); removes the rule's sections |
 | `duplicate`, `import_rule` | A new custom rule file `project:<category>/<name>` (fixtures copied by `custom_rules.install_rule`)                    |
@@ -461,19 +465,19 @@ It never analyses, never reads the global config, and never creates `.JCCS/`, th
 
 Spec: `sources/constants.py:HISTORY_FLAGS`, `HISTORY_COMMAND`; registry entry `"history"` in `registry.py:COMMANDS`.
 
-| Flag             | Effect                                                                                           |
-|------------------|--------------------------------------------------------------------------------------------------|
-| `-r`, `--root`   | Project whose history is shown (default `.`)                                                     |
-| `--limit <n>`    | Rows or projects, `0` for all; default `20` (`DEFAULT_LIMIT`), the terminal width with `--graph` |
-| `--since <when>` | Runs started at or after a date or a duration (`parse_since`)                                    |
-| `--all-scopes`   | Partial runs too                                                                                 |
-| `--graph`        | Chart instead of the table; takes no value                                                       |
-| `--metric <m>`   | `HistoryMetric`: `counted` (default), `score` or `severity`; series drawn by `--graph`           |
-| `--projects`     | Registry of every recorded project                                                               |
-| `--forget`       | Removes the runs of the project                                                                  |
-| `--all`          | With `--forget`: every project                                                                   |
-| `-y`, `--yes`    | With `--forget`: no confirmation                                                                 |
-| `--json`         | JSON output of the runs, the projects or the forgotten projects                                  |
+| Flag             | Effect                                                                                                  |
+|------------------|---------------------------------------------------------------------------------------------------------|
+| `-r`, `--root`   | Project whose history is shown (default `.`)                                                            |
+| `--limit <n>`    | Rows or projects, `0` for all; default `20` (`DEFAULT_HISTORY_ROWS`), the terminal width with `--graph` |
+| `--since <when>` | Runs started at or after a date or a duration (`parse_since`)                                           |
+| `--all-scopes`   | Partial runs too                                                                                        |
+| `--graph`        | Chart instead of the table; takes no value                                                              |
+| `--metric <m>`   | `HistoryMetric`: `counted` (default), `score` or `severity`; series drawn by `--graph`                  |
+| `--projects`     | Registry of every recorded project                                                                      |
+| `--forget`       | Removes the runs of the project                                                                         |
+| `--all`          | With `--forget`: every project                                                                          |
+| `-y`, `--yes`    | With `--forget`: no confirmation                                                                        |
+| `--json`         | JSON output of the runs, the projects or the forgotten projects                                         |
 
 Relations checked by the parser (exit `2`): `--graph` conflicts with `--json`; `--projects` with `--graph`,
 `--since` and `--all-scopes`; `--forget` with `--graph`, `--projects`, `--limit`, `--since` and `--all-scopes`;
@@ -599,7 +603,7 @@ Spec: `sources/constants.py:STATS_FLAGS`, `STATS_COMMAND` (no operands); registr
 | `--graph`            | Bars instead of tables                                                                   |
 | `--json`             | JSON output                                                                              |
 | `--fail-on <level>`  | Lowest severity of a counted (failing) finding (default: the one of the recorded check)  |
-| `--min-severity <l>` | Lowest severity entering the section tables, default `info`, lowered to `--fail-on`      |
+| `--min-severity <l>` | Lowest severity entering the section tables, default `info` (failing findings included)  |
 
 Relations checked by the parser (exit `2`): `--graph` conflicts with `--json`; `--top` below `1` and an unknown
 `--by` value are refused by their converters; a path operand and the analysis flags of `check` (`-c`, `-e`,
@@ -616,16 +620,16 @@ Relations checked by the parser (exit `2`): `--graph` conflicts with `--json`; `
   (`<score>/100 (<grade>)` from `ProjectStats.run`, only when the run holds both). Then the `Density` line
   (`failing findings per 1000 lines of code (lower is better)`) and the `Fixable` line
   (`<n> of <diagnostics> diagnostics have a safe fix`, with `; jccs check --fix applies them` when `n > 0`).
-- Then one block per section titled by `SECTION_TITLES` (`Rulesets` for `RULESET`, between `Categories` and
+- Then one block per section titled by `STATS_SECTION_TITLES` (`Rulesets` for `RULESET`, between `Categories` and
   `Directories`). A section without rows prints `none`. `_left_out` ends a
   section with `... <n> more (--top)` (`SectionStats.dropped`) and
   `... <n> <noun> without failing findings (--all-rows)` (`SectionStats.clean`, singular or plural noun from
-  `SECTION_NOUNS`).
-- Tables (`_table`) use `layout.py:text_table` with the columns `failing` and `all`. `_row_name` gives the rule code
-  and `StatsRow.title` for rules (the rule ID when the title is empty), `(root)` (`ROOT_LABEL`) for the
-  `ROOT_DIRECTORY` row of the directories section, the name elsewhere. The files and directories sections
-  (`DENSITY_SECTIONS`) add a `per kLOC` column (`_density_text`: two decimals, `n/a` without lines). A Severities row
-  below the threshold ends with `below <fail_on>: never fails` (`_severity_note`).
+  `STATS_SECTION_NOUNS`).
+- Tables (`_table`) use `layout.py:text_table` with the columns `failing` and `all`. `_row_name` gives the rule code and
+  `StatsRow.title` for rules (the rule ID when the title is empty), `(root)` (`STATS_ROOT_LABEL`) for the
+  `STATS_ROOT_DIRECTORY` row of the directories section, the name elsewhere. The files and directories sections
+  (`STATS_DENSITY_SECTIONS`) add a `per kLOC` column (`_density_text`: two decimals, `n/a` without lines). A Severities
+  row below the threshold ends with `below <fail_on>: never fails` (`_severity_note`).
 - `--graph` (`_bars`): one dim legend line before the sections,
   `Bars: █ failing  ░ not failing, scaled on the largest row of each section`. One bar per row, the counted part in
   `STATS_BAR_CHARS[0]` (`█`) then the rest of the total in `STATS_BAR_CHARS[1]` (`░`), scaled on the largest total
@@ -706,7 +710,7 @@ selection flags of `check` (`-c`, `-e`, `--include`, `-R`, `--cache`, `--no-cach
   decimals), `strict`, `counts` (`fatal`, `major`, `minor`, `review`), `trend` (`delta`, `reference_run`, `since`)
   or `null` (also when the earlier runs used other rulesets), `fail_under`, `passed`.
 - `shields_payload` (`--shields`): `schemaVersion` `1`, `label` `BADGE_LABEL`, `message` `<score> <grade>`, `color`
-  the shields name of the grade (`badge.py:GRADE_COLOURS`).
+  the shields name of the grade (`sources/constants.py:GRADE_COLOURS`).
 
 Exit codes: `0`, `84` when `--fail-under` is not met, `2` for usage errors, `4` without a global directory, without a
 recorded full check of the project, for an unreadable snapshot or an unwritable badge, `1` for an internal error,
@@ -760,10 +764,10 @@ Relations checked by the parser (exit `2`): `-y` requires `--fix`; an unknown `-
 ### 14.2 Outputs
 
 - `render_text`: the title `jccs doctor  JCCS <version>  <root or (not inside a project)>`, a blank line, then a
-  bold group name before the first result of each group, and one row per result: `INDENT`, the status word padded to
-  `STATUS_WIDTH` and styled by `STATUS_STYLES`, the check name without its group padded to `NAME_WIDTH`, the message.
-  A `warning` or `error` with a hint adds a dim `fix: <hint>` row at `HINT_INDENT`, ending with
-  `   (jccs doctor --fix)` when the result is fixable. Last, a blank line and
+  bold group name before the first result of each group, and one row per result: `TEXT_INDENT`, the status word
+  padded to `DOCTOR_STATUS_WIDTH` and styled by `STATUS_STYLES`, the check name without its group padded to
+  `NAME_WIDTH`, the message. A `warning` or `error` with a hint adds a dim `fix: <hint>` row at `HINT_INDENT`, ending
+  with `   (jccs doctor --fix)` when the result is fixable. Last, a blank line and
   `Summary: N ok, N warning, N error, N skipped.`, followed by `N problem(s) can be repaired with jccs doctor --fix.`
   when some are.
 - `render_json`: `schema_version` (`DOCTOR_SCHEMA_VERSION`, `2`), `jccs_version`, `root` (or `null`), `offline`,
@@ -802,7 +806,7 @@ run_init
   apply_init -> Action.line(True, target_width) per non-print step, "Next steps:"      exit 0
 ```
 
-1. `config_state` compares `.JCCS/.jccs.ini` with `render_config_template(rules)` of the built-in rules: equal
+1. `config_state` compares `.JCCS/jccs.ini` with `render_config_template(rules)` of the built-in rules: equal
    bytes are `CONFIG_UNTOUCHED`, anything else (unreadable included) `CONFIG_EDITED` (SETUP-29).
 2. `run_init` loads `--preset` (other than `NO_PRESET`) with `load_preset` before the edited-configuration refusal,
    so an unknown or invalid preset is reported first (`UnknownPresetError` exit `2`, `PresetError` exit `3`).
@@ -819,7 +823,7 @@ run_init
 3. `validated_config` loads the rendered text with `load_config_text` and binds it with
    `sources/engine/plan.py:build_plan` over `RuleCatalog.load` (built-in plus the custom rules directory of the
    config), so an unknown rule, selector or argument raises `PresetError` (exit `3`) before any write (SETUP-36).
-4. `plan_init` returns the steps in order: `config_actions` (`.JCCS/`, `.jccs.ini`, `rules/`, `.JCCS/.gitignore`
+4. `plan_init` returns the steps in order: `config_actions` (`.JCCS/`, `jccs.ini`, `rules/`, `.JCCS/.gitignore`
    through `ensure_project_directory`), `gitignore_action`, `git_hook_actions` or `pre_commit_actions`,
    `completion_actions`, `prompt_actions`; `print` steps are moved last. Refusals are `ProjectEnvironmentError`
    (exit `4`).
@@ -854,7 +858,7 @@ Spec: `sources/constants.py:INIT_FLAGS`, `INIT_COMMAND` (no operands); registry 
 | `-r`, `--root`         | Directory set up, relative to `Services.cwd`; not a directory raises `UsageError`     |
 | `--preset <preset>`    | Name, `<addon>:<preset>`, path or `none`; absent: `DEFAULT_PRESET`; kind `preset`     |
 | `--list-presets`       | Prints `render_presets` and exits; conflicts with every other flag of `init`          |
-| `--force`              | Replace an edited `.jccs.ini`, a foreign hook or completion file, after `next_backup` |
+| `--force`              | Replace an edited `jccs.ini`, a foreign hook or completion file, after `next_backup`  |
 | `--hooks <kind>`       | `HookKind`: `none`, `git`, `pre-commit`                                               |
 | `--install-completion` | `completion_actions`                                                                  |
 | `--install-prompt`     | `prompt_actions`                                                                      |
@@ -888,7 +892,8 @@ or SIGTERM (plan 14 §2 to §4). The loop, the poller and the runs live in `sour
 4. `check_text_layout` refuses `--group-by` and `--top` without a text output (W6, same as K20). A `CheckSettings` is
    built from the shared flags (`read_report_targets` for `--report`, `group_by`, `top`; no `--output`, no `--ci`, no
    history, log on), so every run has the same layout. `options_builder` returns a closure that builds `CheckOptions` at
-   each run, so `--changed-only` is computed again each time.
+   each run, so `--changed-only` is computed again each time, and passes `--parallel` as `CheckOptions.parallel`.
+   The run log line of each run is `run <n>: <outcome reason> (workers: <n>)` (`sources/watch/session.py`).
 5. Redraw mode is on when stdout is a terminal, `clear` is true and the format is text. With notifications on,
    `select_backend` picks the backend; none gives a warning and no `Notifier`.
 6. `_poller` calls `build_poller(root, targets, exclude, config, services, ...)`: root or operands, `-e` plus
@@ -937,16 +942,18 @@ or SIGTERM (plan 14 §2 to §4). The loop, the poller and the runs live in `sour
    monochrome (`--no-color`, `NO_COLOR`, `JCCS_NO_COLOR`), `config_error` and `pin_warning`. `_configuration_error`
    loads the project configuration and returns the loader message instead of raising (UIE-04): the UI opens on
    Project > Configuration.
-8. `run_app` returns `ExitCode.OK` on quit. Any exception from it is written by `_crash_log` to
+8. `start_check_workers` starts the forkserver of the check workers before Textual starts its threads (plan 26
+   §5.3, `devs/docs/sources/ui.md` §5.1); when it cannot start, its warning becomes `UiOptions.pool_warning`.
+9. `run_app` returns `ExitCode.OK` on quit. Any exception from it is written by `_crash_log` to
    `<global>/logs/ui-<UTC timestamp>.log`, else to the temporary directory, and `run_ui` prints
    `jccs: internal error: the traceback is in <file>` and returns `ExitCode.INTERNAL`.
 
-| Code | When                                                                                           |
-|------|------------------------------------------------------------------------------------------------|
-| `0`  | The user quit (also `Ctrl+C` without a selection)                                              |
-| `1`  | The application crashed (crash log)                                                            |
+| Code | When                                                                                                      |
+|------|-----------------------------------------------------------------------------------------------------------|
+| `0`  | The user quit (also `Ctrl+C` without a selection)                                                         |
+| `1`  | The application crashed (crash log)                                                                       |
 | `2`  | No TTY, `TERM` unset or `dumb`, bad or extra `PATH`, `--screen` without project, unknown theme or ruleset |
-| `4`  | Textual missing or not importable, `-c` path without a file                                    |
+| `4`  | Textual missing or not importable, `-c` path without a file                                               |
 
 - Spec: `sources/constants.py:UI_FLAGS`, `UI_COMMAND` (`--screen` takes `sources/enums.py:UiScreen`); registry entry
   `"ui"` in `registry.py:COMMANDS`.
@@ -1072,5 +1079,5 @@ LIMIT:     the handlers of `check`, `info`, `rule`, `test`, `explain`, `stats`, 
 `Services.color_enabled` separately; there is no shared colour policy object.
 LIMIT:     `stats` shows the project as of its last full `check`; edits since then are not counted, and a project
 checked only with paths, `--only`, `--include`, `--ci` or `--no-history` has no statistics.
-TODO:      `UNAVAILABLE_FLAGS` of `check` (`--baseline`, `--parallel`, `--timeout`) are refused until plans 06 and 09
-are implemented.
+TODO:      `UNAVAILABLE_FLAGS` of `check` (`--baseline`, `--timeout`) are refused until plans 06 and 09 are
+implemented.

@@ -9,10 +9,10 @@ from typing import Any
 
 from jarbin_toolkit_jartest import JarTest, Assertion
 
-from sources.addons.discovery import DISABLE_ADDONS_VARIABLE, AddonCandidate
+from sources.addons.discovery import AddonCandidate
 from sources.addons.install import install_command
 from sources.application import main
-from sources.constants import ADDONS_SCHEMA_VERSION, CONFIG_FILE_NAME, GLOBAL_CONFIG_FILE_NAME
+from sources.constants import ADDONS_SCHEMA_VERSION, CONFIG_FILE_NAME, DISABLE_ADDONS_VARIABLE, GLOBAL_CONFIG_FILE_NAME
 from sources.enums import ExitCode
 from sources.services import Services
 from tests.JT.ADDONS.sandbox import AddonSandbox, addon_sandbox
@@ -55,7 +55,7 @@ def _run(argv: list[str], cwd: Path, candidates: Sequence[AddonCandidate], env: 
 @contextmanager
 def _project(enable: str = "") -> Iterator[tuple[Path, AddonSandbox]]:
     """
-        A project (git marker, `.JCCS/.jccs.ini` enabling some addons) and an addon sandbox.
+        A project (git marker, `.JCCS/jccs.ini` enabling some addons) and an addon sandbox.
 
         Parameters
         ----------
@@ -138,7 +138,7 @@ def JT_addons_list() -> None:
         Assertion(lines[2].startswith("  broken  0.1.0   path  api 2  invalid    jccs-broken 0.1.0 targets API 2"), f"invalid row: {lines[2]}")
         Assertion.eq(lines[3], f"  ghost   -       -     api -  missing    not installed; install it with: {install_command('ghost')}", "missing row")
         Assertion.eq(lines[4], "  spare   10.0.0  path  api 1  available  Minimal addon spare.", "available row")
-        Assertion.eq(lines[5:], ["Vanilla languages: c, make.", "Enable an addon in .JCCS/.jccs.ini: [addons] enable = spare"], "footer")
+        Assertion.eq(lines[5:], ["Vanilla languages: c, make.", "Enable an addon in .JCCS/jccs.ini: [addons] enable = spare"], "footer")
 
 
 def JT_addons_list_required() -> None:
@@ -432,7 +432,7 @@ def JT_addons_help() -> None:
         code, out, _ = _run(["addons", "--help"], root, ())
         Assertion(code == 0 and all(token in out for token in ("--list", "--show <name>", "--check", "--json", "<name>", "--no-addons")), f"help: {out}")
         code, out, _ = _run(["--help"], root, ())
-        Assertion(code == 0 and "addons" in out, "addons missing from jccs --help")
+        Assertion(code == 0 and "\n  addons    " in out, "addons missing from jccs --help")
 
 
 # ---------------------------------------------------------------------------

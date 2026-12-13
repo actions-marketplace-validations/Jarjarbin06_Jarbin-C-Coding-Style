@@ -50,6 +50,26 @@ class TerminalStream(io.StringIO):
         return True
 
 
+def _git_env(home: Path) -> dict[str, str]:
+    """
+        Environment of the git commands of a test: the process environment without any GIT_* variable, a temporary
+        HOME and no global or system configuration, so that no setting, template or hook of the machine applies.
+
+        Parameters
+        ----------
+        home : Path
+            Temporary HOME.
+
+        Returns
+        ----------
+        dict[str, str]
+            The environment.
+    """
+    env: dict[str, str] = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update({"HOME": str(home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    return env
+
+
 def _project(directory: Path) -> tuple[Path, dict[str, str]]:
     """
         A git project with one C file and an environment whose global directory is temporary.
@@ -66,7 +86,7 @@ def _project(directory: Path) -> tuple[Path, dict[str, str]]:
     """
     root: Path = directory / "project"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True, env=_git_env(directory))
     (root / "main.c").write_text(CLEAN_MAIN, encoding="utf-8")
     env: dict[str, str] = {"HOME": str(directory / "home"), "JCCS_GLOBAL_DIR": str(directory / "global"), "PATH": os.environ.get("PATH", "")}
     return root.resolve(), env
@@ -283,8 +303,32 @@ def JT_watch_refusals() -> None:
             Assertion.eq(_run(argv, root, env)[0], int(ExitCode.USAGE), f"{argv}")
         Assertion.eq(_run(["watch", "-r", "missing"], root, env)[0], int(ExitCode.ENVIRONMENT), "missing root")
         (root / ".JCCS").mkdir(exist_ok=True)
-        (root / ".JCCS" / ".jccs.ini").write_text("[jccs]\nfail_on = never\n", encoding="utf-8")
+        (root / ".JCCS" / "jccs.ini").write_text("[jccs]\nfail_on = never\n", encoding="utf-8")
         Assertion.eq(_run(["watch"], root, env)[0], int(ExitCode.CONFIG), "invalid config at start")
+
+
+def JT_watch_parallel() -> None:
+    """
+        `jccs watch` accepts the `--parallel` flag of `check`: each run gets the worker count (None for auto, the
+        default), the run log records it, and `--parallel 0` exits 2.
+
+        Returns
+        ----------
+        None
+            Nothing.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root, env = _project(Path(directory))
+        for argv, expected in (([], None), (["--parallel", "auto"], None), (["-p", "3"], 3)):
+            session, _, _, _, _ = _session(argv, root, env)
+            Assertion.eq(session.options().parallel, expected, f"{argv} worker count")
+        (root / ".JCCS").mkdir(exist_ok=True)
+        code, out, err = _run(["watch", "--parallel", "2"], root, env)
+        Assertion(code == 0 and "Result: FAILED" in out, f"--parallel 2: {code} {err}")
+        logs: list[Path] = list((root / ".JCCS" / "logs").glob("*.jar-log"))
+        Assertion(any("(workers: 2)" in log.read_text(encoding="utf-8") for log in logs), "worker count missing from the run log")
+        code, _, err = _run(["watch", "--parallel", "0"], root, env)
+        Assertion(code == int(ExitCode.USAGE) and "expected a number >= 1 or auto" in err, f"--parallel 0: {err}")
 
 
 def JT_watch_settings_precedence() -> None:
@@ -332,10 +376,10 @@ def JT_watch_session_runs() -> None:
         Assertion("New: " + str(second.new) + "  Fixed: 0\n" in out.getvalue(), "New/Fixed line")
         written: dict = json.loads((root / "report.json").read_text(encoding="utf-8"))
         Assertion.eq(written["summary"]["counted"], second.report.outcome.counted, "report rewritten after the run")
-        config: Path = root / ".JCCS" / ".jccs.ini"
+        config: Path = root / ".JCCS" / "jccs.ini"
         saved: str = config.read_text(encoding="utf-8")
         config.write_text("[jccs]\nfail_on = never\n", encoding="utf-8")
-        broken = session.run((".JCCS/.jccs.ini",))
+        broken = session.run((".JCCS/jccs.ini",))
         Assertion(broken.report is None and broken.exit_code is ExitCode.CONFIG, "error run")
         Assertion("error: " in out.getvalue() and "waiting for a change..." in out.getvalue(), "error frame")
         config.write_text(saved, encoding="utf-8")
@@ -365,7 +409,7 @@ def JT_watch_poller_and_loop() -> None:
         (root / "vendor").mkdir()
         (root / "vendor" / "lib.c").write_text("int x;\n", encoding="utf-8")
         (root / "notes.txt").write_text("x\n", encoding="utf-8")
-        config: Path = root / ".JCCS" / ".jccs.ini"
+        config: Path = root / ".JCCS" / "jccs.ini"
         poller: Poller = Poller(root=root, exclude=("vendor",), inputs=(config,))
         before = poller.snapshot()
         Assertion(str(root / "main.c") in before and str(root / "vendor" / "lib.c") not in before and str(root / "notes.txt") not in before, f"{sorted(before)}")
@@ -376,7 +420,7 @@ def JT_watch_poller_and_loop() -> None:
         (root / ".git" / "x.c").write_text("x\n", encoding="utf-8")
         config.parent.mkdir(exist_ok=True)
         config.write_text("[jccs]\n", encoding="utf-8")
-        Assertion.eq(changed_paths(before, poller.snapshot(), root), [".JCCS/.jccs.ini", "main.c", "new.h"], "changes")
+        Assertion.eq(changed_paths(before, poller.snapshot(), root), [".JCCS/jccs.ini", "main.c", "new.h"], "changes")
 
     root = Path("/p")
     a, b, c = {"/p/a.c": (1, 1)}, {"/p/a.c": (2, 1)}, {"/p/a.c": (2, 1), "/p/b.c": (1, 1)}

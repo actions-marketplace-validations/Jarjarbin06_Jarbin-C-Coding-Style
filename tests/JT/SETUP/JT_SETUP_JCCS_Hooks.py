@@ -5,11 +5,11 @@ from pathlib import Path
 
 from jarbin_toolkit_jartest import JarTest, Assertion
 
-from sources.constants import HOOK_MARKER
+from sources.constants import HOOK_FOREIGN, HOOK_MARKER, HOOK_OWNED, HOOK_SAME
 from sources.enums import InitAction
 from sources.setup.actions import Action, next_backup, target_width, write_atomic
 from sources.setup.gitignore import ROOT_GITIGNORE_COMMENT, appended_text, missing_lines, root_gitignore_lines
-from sources.setup.hooks import HOOK_ABSENT, HOOK_FOREIGN, HOOK_OWNED, HOOK_SAME, hook_state, render_git_hook, shell_word
+from sources.setup.hooks import HOOK_ABSENT, hook_state, render_git_hook, shell_word
 from sources.setup.wizard import match_answer
 from tests.JT.helpers import suite_exit_code
 
@@ -70,18 +70,18 @@ def JT_backups_and_atomic_writes() -> None:
             Nothing.
     """
     with tempfile.TemporaryDirectory() as directory:
-        target: Path = Path(directory) / "a" / ".jccs.ini"
+        target: Path = Path(directory) / "a" / "jccs.ini"
         write_atomic(target, "one\n", 0o755)
         Assertion.eq(target.read_text(encoding="utf-8"), "one\n", "content")
         Assertion.eq(stat.S_IMODE(target.stat().st_mode), 0o755, "mode")
         write_atomic(target, "two\n")
         Assertion.eq(stat.S_IMODE(target.stat().st_mode), 0o755, "mode kept")
-        Assertion.eq(sorted(os.listdir(target.parent)), [".jccs.ini"], "no temporary file")
-        Assertion.eq(next_backup(target).name, ".jccs.ini.bak", "first backup")
+        Assertion.eq(sorted(os.listdir(target.parent)), ["jccs.ini"], "no temporary file")
+        Assertion.eq(next_backup(target).name, "jccs.ini.bak", "first backup")
         next_backup(target).write_text("x", encoding="utf-8")
-        Assertion.eq(next_backup(target).name, ".jccs.ini.bak.1", "second backup")
+        Assertion.eq(next_backup(target).name, "jccs.ini.bak.1", "second backup")
         next_backup(target).write_text("x", encoding="utf-8")
-        Assertion.eq(next_backup(target).name, ".jccs.ini.bak.2", "third backup")
+        Assertion.eq(next_backup(target).name, "jccs.ini.bak.2", "third backup")
 
 
 def JT_action_lines() -> None:
@@ -93,9 +93,9 @@ def JT_action_lines() -> None:
         None
             Nothing.
     """
-    action: Action = Action(InitAction.BACKUP, ".JCCS/.jccs.ini", "-> .JCCS/.jccs.ini.bak")
-    Assertion(action.line(False).startswith("backup    .JCCS/.jccs.ini "), action.line(False))
-    Assertion(action.line(True).startswith("backed up .JCCS/.jccs.ini "), action.line(True))
+    action: Action = Action(InitAction.BACKUP, ".JCCS/jccs.ini", "-> .JCCS/jccs.ini.bak")
+    Assertion(action.line(False).startswith("backup    .JCCS/jccs.ini "), action.line(False))
+    Assertion(action.line(True).startswith("backed up .JCCS/jccs.ini "), action.line(True))
     Assertion.eq(Action(InitAction.KEEP, "x").line(True), "kept      x", "no trailing blanks")
     long: Action = Action(InitAction.CREATE, "~/.local/share/bash-completion/completions/jccs", "jccs --completion bash")
     width: int = target_width([action, long])

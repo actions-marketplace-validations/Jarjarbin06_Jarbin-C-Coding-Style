@@ -1,5 +1,9 @@
+import hashlib
+import os
+import pickle
+import sys
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -16,23 +20,31 @@ from sources.configs.project import (
     load_project_config_file,
     resolve_config_argument,
 )
-from sources.constants import CACHE_FILE_NAME, PROJECT_DIRECTORY_NAME, SEVERITY_RANK, VANILLA_LANGUAGES
+from sources.constants import (
+    CACHE_FILE_NAME,
+    INTERNAL_CODE_PREFIX,
+    OTHER_KIND,
+    PROGRESS_CHECKING,
+    PROJECT_DIRECTORY_NAME,
+    SEVERITY_RANK,
+    VANILLA_LANGUAGES,
+)
 from sources.services import Services
 from sources.diagnostics.model import Diagnostic
+from sources.engine.forecast import RunForecast, estimate_run
+from sources.engine.progress import CheckProgress, StepCallback
 from sources.engine.incremental import CachedProject, CacheStatistics, load_project, open_cache, remember_project, run_with_cache, store_results
 from sources.engine.outcome import Outcome, counts_toward_failure, describe_outcome
 from sources.engine.plan import ActivePlan, build_plan, with_ruleset_flags
+from sources.engine.pool import RunSpec, pool_start, resolve_workers
 from sources.engine.runner import RunResult, run_plan
 from sources.engine.scanner import LoadedFiles, discover_files, load_files, read_project_files
-from sources.enums import ExitCode, SeverityLevel
+from sources.enums import ExitCode, PoolStart, SeverityLevel
+from sources.errors.internal import PoolRebuildError
 from sources.errors.config import ProjectConfigError
 from sources.errors.environment import ProjectEnvironmentError
 from sources.rules.catalog import RuleCatalog
 from sources.utils.globs import match_any_glob
-
-
-# Prefix of the internal diagnostics of JCCS (crashes, skipped files...), never hidden by --min-severity.
-INTERNAL_PREFIX: str = "jccs/"
 
 
 # Usual file suffixes of well-known addon languages, to count their files when their addon is disabled (the claims of
@@ -54,7 +66,7 @@ class CheckOptions:
         argument_overrides : Mapping[str, Mapping[str, str]]
             Raw rule argument values by rule ID or alias.
         config_file : Path | None
-            Config file or directory replacing the discovered `.JCCS/.jccs.ini`.
+            Config file or directory replacing the discovered `.JCCS/jccs.ini`.
         include : tuple[str, ...]
             Globs added to the config `include` list.
         exclude : tuple[str, ...]
@@ -83,6 +95,19 @@ class CheckOptions:
             `--no-addons`: load no addon, check the vanilla languages only (plan 18, section 6.1).
         services : Any
             `Services` used to find the addons (environment, injected candidates); None: the process.
+        on_forecast : Callable[[RunForecast], None] | None
+            Called once the files to analyse are known, before the analysis (not under `--stdin`): `jccs check`
+            warns about a long run with it.
+        on_progress : Callable[[CheckProgress], None] | None
+            Called after each file of each step: `PROGRESS_READING` and `PROGRESS_PARSING` (C/H files lexed, then
+            parsed; files whose names or facts come from the result cache are not counted), then `PROGRESS_CHECKING`
+            (the files to analyse of a checked language, as the run forecast counts them, `_checking_progress`; files of
+            kind `other` are checked but not counted; the files served by the result cache count at once).
+            `jccs check` shows it on
+            stderr, `jccs ui` in the header.
+        parallel : int | None
+            Worker processes of the check (`--parallel`, plan 26 section 5.1): None for auto (the usable CPUs, serial
+            for a small run), 1 for serial in this process, N >= 1 for N workers (`pool.resolve_workers`).
     """
 
     targets: tuple[Path, ...] = ()
@@ -102,6 +127,9 @@ class CheckOptions:
     rulesets: tuple[str, ...] = ()
     no_addons: bool = False
     services: Any = None
+    on_forecast: Callable[[RunForecast], None] | None = None
+    on_progress: Callable[[CheckProgress], None] | None = None
+    parallel: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +225,9 @@ class CheckReport:
             Lowest severity kept in `result` (see `hide_below`).
         hidden : int
             Diagnostics removed from `result` by `hide_below`.
+        hidden_counted : int
+            Of those, the ones that count toward failure (the summary line names them, so that a failing run never
+            looks clean).
         cache : CacheStatistics
             How the run used the result cache (plan 09, section 6).
         since_last : SinceLast | None
@@ -207,6 +238,8 @@ class CheckReport:
             Checked languages, and the ones skipped because addons are disabled.
         unchecked_files : Mapping[str, int]
             Number of project files of each skipped language (warning of `--no-addons`).
+        workers : int
+            Worker processes the check used (1 when serial, `pool.resolve_workers`).
     """
 
     root: Path
@@ -224,11 +257,13 @@ class CheckReport:
     fixes: tuple[FixRecord, ...] = ()
     min_severity: SeverityLevel = SeverityLevel.INFO
     hidden: int = 0
+    hidden_counted: int = 0
     cache: CacheStatistics = CacheStatistics()
     since_last: SinceLast | None = None
     addons: Any = EMPTY_ADDONS
     languages: CheckedLanguages | None = None
     unchecked_files: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
+    workers: int = 1
 
     @property
     def exit_code(self) -> ExitCode:
@@ -245,8 +280,8 @@ class CheckReport:
 
 def effective_min_severity(requested: SeverityLevel, fail_on: SeverityLevel) -> SeverityLevel:
     """
-        Lowest severity shown: the requested one, lowered to the failure threshold so that a diagnostic that counts
-        toward failure is never hidden.
+        Lowest severity shown: the requested one, whatever the failure threshold. A diagnostic that counts toward
+        failure but is below it is hidden too; the outcome, the exit code and the summary counts do not change.
 
         Parameters
         ----------
@@ -258,16 +293,16 @@ def effective_min_severity(requested: SeverityLevel, fail_on: SeverityLevel) -> 
         Returns
         ----------
         SeverityLevel
-            The lower of the two.
+            The requested severity (`fail_on` is kept for the callers; it no longer lowers it).
     """
-    return requested if SEVERITY_RANK[requested] <= SEVERITY_RANK[fail_on] else fail_on
+    return requested
 
 
 def hide_below(report: CheckReport, requested: SeverityLevel) -> CheckReport:
     """
         Report without the diagnostics below the lowest severity shown (`--min-severity`), for the output and the
-        reports. Diagnostics that count toward failure and internal `jccs/` diagnostics are always kept, so the outcome
-        never changes.
+        reports, including those that count toward failure. Internal `jccs/` diagnostics are always kept. The outcome
+        (verdict, exit code, failure counts) comes from the full report and never changes.
 
         Parameters
         ----------
@@ -285,11 +320,14 @@ def hide_below(report: CheckReport, requested: SeverityLevel) -> CheckReport:
     kept: tuple[Diagnostic, ...] = tuple(
         item for item in report.result.diagnostics
         if SEVERITY_RANK[item.severity] >= SEVERITY_RANK[minimum]
-        or item.rule_id.startswith(INTERNAL_PREFIX)
-        or counts_toward_failure(item, report.fail_on, report.strict_heuristics)
+        or item.rule_id.startswith(INTERNAL_CODE_PREFIX)
     )
     hidden: int = len(report.result.diagnostics) - len(kept)
-    return replace(report, result=replace(report.result, diagnostics=kept), min_severity=minimum, hidden=report.hidden + hidden)
+    shown: set[int] = {id(item) for item in kept}
+    counted: int = sum(1 for item in report.result.diagnostics
+                       if id(item) not in shown and counts_toward_failure(item, report.fail_on, report.strict_heuristics))
+    return replace(report, result=replace(report.result, diagnostics=kept), min_severity=minimum, hidden=report.hidden + hidden,
+                   hidden_counted=report.hidden_counted + counted)
 
 
 def _relative_targets(root: Path, targets: Iterable[Path]) -> list[str]:
@@ -460,7 +498,7 @@ def _without_caches(root: Path, paths: list[str], directories: Iterable[Path | N
     return [path for path in paths if not any(path.startswith(prefix) for prefix in prefixes)]
 
 
-def _analysed_files(root: Path, project: ProjectContext, settings: CheckOptions, include: tuple[str, ...], buffered: str | None) -> list[str]:
+def _analysed_files(root: Path, files: Iterable[str], settings: CheckOptions, include: tuple[str, ...], buffered: str | None) -> list[str]:
     """
         Files of the project to analyse: under the targets, matching the `include` globs and the restriction
         (`--changed`), or only the buffer of `--stdin`.
@@ -469,8 +507,8 @@ def _analysed_files(root: Path, project: ProjectContext, settings: CheckOptions,
         ----------
         root : Path
             Project root.
-        project : ProjectContext
-            The project.
+        files : Iterable[str]
+            Files of the project (`ProjectContext.files`, or the loaded files before the project is built).
         settings : CheckOptions
             Run settings (targets, restriction).
         include : tuple[str, ...]
@@ -498,12 +536,71 @@ def _analysed_files(root: Path, project: ProjectContext, settings: CheckOptions,
             except ValueError:
                 continue
     analysed: list[str] = [
-        path for path in project.files
+        path for path in files
         if (not prefixes or any(not prefix or path == prefix or path.startswith(prefix + "/") for prefix in prefixes))
         and (not include or match_any_glob(path, include))
         and (allowed is None or path in allowed)
     ]
     return [buffered] if buffered is not None else analysed
+
+
+def _language_files(paths: list[str], contents: Mapping[str, bytes], registry: Any, checked: Iterable[str], file_kinds: Any) -> list[str]:
+    """
+        The files that a language of the run analyses (their kind is not `other`), as the project context classifies
+        them: the others (documentation, scripts, files of unchecked languages) only get the cheap repository checks.
+
+        Parameters
+        ----------
+        paths : list[str]
+            Files to analyse.
+        contents : Mapping[str, bytes]
+            Loaded contents (the first bytes decide shebang claims).
+        registry : Any
+            Language registry of the run (`AddonSet.languages`), None for the vanilla languages.
+        checked : Iterable[str]
+            Checked languages.
+        file_kinds : Any
+            `[files]` entries of the configuration.
+
+        Returns
+        ----------
+        list[str]
+            The files of a checked language.
+    """
+    from sources.languages.kinds import assign_kind
+    from sources.languages.registry import VANILLA_LANGUAGES as VANILLA_REGISTRY
+
+    kinds: Any = (registry if registry is not None else VANILLA_REGISTRY).kinds
+    languages: tuple[str, ...] = tuple(checked)
+    entries: tuple[tuple[str, str], ...] = tuple(file_kinds)
+    return [path for path in paths
+            if assign_kind(path, contents.get(path, b"")[:256], registry=kinds, languages=languages, files=entries) != OTHER_KIND]
+
+
+def _forecast(root: Path, files: list[str], contents: Mapping[str, bytes], store: Any) -> RunForecast:
+    """
+        What a run is about to analyse: the files, how many have an entry in the result cache, and the size of the
+        others (`RunForecast`).
+
+        Parameters
+        ----------
+        root : Path
+            Project root.
+        files : list[str]
+            Files to analyse.
+        contents : Mapping[str, bytes]
+            Loaded contents.
+        store : Any
+            Open result cache (`CacheStore`), or None.
+
+        Returns
+        ----------
+        RunForecast
+            The forecast.
+    """
+    known: set[str] = store.known_paths() if store is not None else set()
+    new_bytes: int = sum(len(contents.get(path, b"")) for path in files if path not in known)
+    return RunForecast(root, len(files), new_bytes, sum(1 for path in files if path in known))
 
 
 def analysis_settings(config: ProjectConfig, languages: Iterable[str] | None = None) -> str:
@@ -609,13 +706,315 @@ def _unchecked_files(paths: Iterable[str], languages: CheckedLanguages) -> dict[
             counts[language] = count
     return counts
 
+def _checking_progress(step: StepCallback, project: ProjectContext, analysed: Iterable[str]) -> Callable[[Sequence[str]], None]:
+    """
+        Callback of the files done of a run (`run_plan`, `run_with_cache`) that reports `PROGRESS_CHECKING` over the
+        analysed files of a checked language only: the same files as the run forecast (`_language_files`). Files of
+        kind `other` (Markdown, scripts, files of unchecked languages) are still checked, by the cheap repository
+        checks, but are not counted.
+
+        Parameters
+        ----------
+        step : StepCallback
+            Progress callback of the run.
+        project : ProjectContext
+            The project context (file kinds).
+        analysed : Iterable[str]
+            Analysed paths.
+
+        Returns
+        ----------
+        Callable[[Sequence[str]], None]
+            The callback.
+    """
+    counted: frozenset[str] = frozenset(path for path in analysed if path in project.files and project.files[path].kind != OTHER_KIND)
+    done: list[int] = [0]
+
+    def report(paths: Sequence[str]) -> None:
+        added: int = sum(1 for path in paths if path in counted)
+        if added:
+            done[0] += added
+            step(PROGRESS_CHECKING, done[0], len(counted))
+    return report
+
+
+def _builtin_rules() -> Iterator[Any]:
+    """
+        Rules of the built-in sets, loaded only when iterated (plan 26, SPEED-06): `ensure_project_directory` reads
+        them only to write a new config file, so a project that has one never loads the built-in catalog a second
+        time.
+
+        Returns
+        ----------
+        Iterator[Any]
+            The `RuleDefinition` of every built-in rule.
+    """
+    yield from RuleCatalog.load().rules.values()
+
+
+# `CheckOptions` fields a `forkserver` worker of the pool receives (`RunSpec.options`): those that define the
+# configuration, the plan and the discovered files (`prepare_run`); the other fields only change what the checking
+# process does with them.
+REBUILD_OPTIONS: tuple[str, ...] = ("only", "argument_overrides", "config_file", "include", "exclude", "use_cache", "cache_directory", "rulesets", "no_addons")
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRun:
+    """
+        State of a check up to its project context (`prepare_run`): shared by `check_project` and the `forkserver`
+        workers of the process pool (`rebuild_run`), so that both build the same run.
+        (dataclass)
+
+        Attributes
+        ----------
+        root : Path
+            Project root.
+        services : Any
+            `Services` of the run.
+        config : ProjectConfig
+            Project configuration (with the `--ruleset` values).
+        addons : AddonSet
+            Loaded addons.
+        languages : CheckedLanguages
+            Checked and skipped languages.
+        catalog : RuleCatalog
+            Rule catalog.
+        plan : ActivePlan
+            What runs.
+        include : tuple[str, ...]
+            Include globs (config and options).
+        cache_directory : Path | None
+            Result cache directory of the run, or None.
+        paths : list[str]
+            Discovered files.
+        contents : dict[str, bytes]
+            Loaded files (with the `--stdin` buffer).
+        buffered : str | None
+            Path of the `--stdin` buffer, or None.
+        skipped : dict[str, str]
+            Files not loaded, with the reason.
+        registry : Any
+            Language registry of the addons, or None without addon.
+        project_files : Mapping[str, str] | None
+            Project files the addon languages read (`read_project_files`), or None.
+    """
+
+    root: Path
+    services: Any
+    config: ProjectConfig
+    addons: AddonSet
+    languages: CheckedLanguages
+    catalog: RuleCatalog
+    plan: ActivePlan
+    include: tuple[str, ...]
+    cache_directory: Path | None
+    paths: list[str]
+    contents: dict[str, bytes]
+    buffered: str | None
+    skipped: dict[str, str]
+    registry: Any
+    project_files: Mapping[str, str] | None
+
+
+def prepare_run(start: Path, settings: CheckOptions, watch: _Stopwatch | None = None) -> PreparedRun:
+    """
+        First part of a check, up to the project context: find the root, create `.JCCS` if asked, load the config,
+        the addons and the rules, build the plan, discover and load the files.
+
+        Parameters
+        ----------
+        start : Path
+            Directory inside the project.
+        settings : CheckOptions
+            Run settings.
+        watch : _Stopwatch | None
+            Phase timer (`configure`, `discover`), or None.
+
+        Returns
+        ----------
+        PreparedRun
+            The state.
+
+        Raises
+        ----------
+        ProjectConfigError
+            The project config is invalid, or no rule is active.
+        RuleDefinitionError
+            A rule file is invalid.
+        UnknownSelectorError
+            A selector matches nothing.
+        ProjectEnvironmentError
+            The project cannot be read or `.JCCS` cannot be created.
+    """
+    if not start.is_dir():
+        raise ProjectEnvironmentError(f"Project directory '{start}' does not exist.")
+    root: Path = find_project_root(start)
+    directory: Path | None
+    if settings.create_project_directory:
+        directory = ensure_project_directory(root, _builtin_rules())
+    else:
+        existing: Path = root / PROJECT_DIRECTORY_NAME
+        directory = existing if existing.is_dir() else None
+    services: Any = settings.services if settings.services is not None else Services.from_process()
+    config_file: Path | None = resolve_config_argument(settings.config_file) if settings.config_file is not None else None
+    config: ProjectConfig
+    addons: AddonSet
+    config, addons = load_project_with_addons(directory, services, config_file=config_file, no_addons=settings.no_addons)
+    languages: CheckedLanguages = checked_languages(config, addons, disabled_reason(services.env, settings.no_addons, addons))
+    custom: Path | None = config.custom_rules_directory
+    catalog: RuleCatalog = RuleCatalog.load([custom] if custom is not None and custom.is_dir() else [], custom_prefix=config.custom_prefix, addons=addons)
+    config = with_ruleset_flags(config, catalog, settings.rulesets)
+    plan: ActivePlan = build_plan(catalog, config, only=settings.only, argument_overrides=settings.argument_overrides, primitives=addons.primitives,
+                                  languages=languages.checked)
+    if not plan.rules and not plan.dormant:
+        raise ProjectConfigError("No active rule.", "Check the [rules] selection of the config and --only.", path=config.source)
+    if watch is not None:
+        watch.lap("configure")
+    exclude: tuple[str, ...] = config.exclude + settings.exclude
+    include: tuple[str, ...] = config.include + settings.include
+    cache_directory: Path | None = resolve_cache_directory(root, config, settings)
+    paths: list[str] = _without_caches(root, discover_files(root, exclude=exclude, use_gitignore=config.use_gitignore), (config.cache_directory(root), cache_directory))
+    loaded: LoadedFiles = load_files(root, paths, max_file_size=config.max_file_size)
+    contents: dict[str, bytes] = dict(loaded.contents)
+    buffered: str | None = None
+    if settings.buffer is not None:
+        buffered = _relative_file(root, settings.buffer[0])
+        contents[buffered] = settings.buffer[1]
+    if watch is not None:
+        watch.lap("discover")
+    skipped: dict[str, str] = {path: reason for path, reason in loaded.skipped.items() if path != buffered}
+    registry: Any = addons.languages if len(addons) else None
+    project_files: Mapping[str, str] | None = read_project_files(root, registry.project_files(languages.checked)) if registry is not None else None
+    return PreparedRun(root, services, config, addons, languages, catalog, plan, include, cache_directory, paths, contents, buffered, skipped, registry,
+                       project_files)
+
+
+def project_context(prepared: PreparedRun, store: Any, step: StepCallback | None) -> tuple[ProjectContext, CachedProject | None]:
+    """
+        Project context of a prepared run: from the result cache when there is one (unchanged files reuse their
+        names and facts), else built from the files.
+
+        Parameters
+        ----------
+        prepared : PreparedRun
+            The run.
+        store : CacheStore | None
+            The open result cache, or None.
+        step : StepCallback | None
+            Progress callback, or None.
+
+        Returns
+        ----------
+        tuple[ProjectContext, CachedProject | None]
+            The project, and its cached form (None without cache).
+    """
+    context: dict[str, Any] = {"languages": prepared.registry, "checked": prepared.languages.checked, "file_kinds": prepared.config.files,
+                               "addon_settings": prepared.config.addon_settings, "project_files": prepared.project_files, "progress": step}
+    cached: CachedProject | None = load_project(prepared.contents, root=str(prepared.root), skipped=prepared.skipped, store=store, **context) if store is not None else None
+    project: ProjectContext = cached.project if cached is not None else build_project_context(prepared.contents, root=str(prepared.root), skipped=prepared.skipped,
+                                                                                             **context)
+    return project, cached
+
+
+def run_digest(prepared: PreparedRun) -> str:
+    """
+        Digest of what a prepared run read from the disk: the configuration file, every loaded file and every skipped
+        file. A `forkserver` worker compares it with the one of the checking process, so that it never checks a
+        project that changed on disk meanwhile (plan 26, section 5.3).
+
+        Parameters
+        ----------
+        prepared : PreparedRun
+            The run.
+
+        Returns
+        ----------
+        str
+            The digest (hexadecimal).
+    """
+    digest: Any = hashlib.blake2b(digest_size=16)
+    source: str | None = prepared.config.source
+    if source is not None and Path(source).is_file():
+        digest.update(Path(source).read_bytes())
+    for path in sorted(prepared.contents):
+        content: bytes = prepared.contents[path]
+        digest.update(f"\0{path}\0{len(content)}\0".encode("utf-8", "surrogateescape"))
+        digest.update(content)
+    for path in sorted(prepared.skipped):
+        digest.update(f"\1{path}\0{prepared.skipped[path]}".encode("utf-8", "surrogateescape"))
+    return digest.hexdigest()
+
+
+def run_spec(start: Path, settings: CheckOptions, prepared: PreparedRun) -> RunSpec | None:
+    """
+        Description of a run for the `forkserver` workers of the pool (`pool.RunSpec`).
+
+        Parameters
+        ----------
+        start : Path
+            Directory given to `check_project`.
+        settings : CheckOptions
+            Run settings.
+        prepared : PreparedRun
+            The run, as the checking process prepared it.
+
+        Returns
+        ----------
+        RunSpec | None
+            The description, or None when the injected addon candidates cannot be sent to a worker (the run is then
+            serial).
+    """
+    services: Any = prepared.services
+    candidates: tuple[Any, ...] | None = services.addon_candidates
+    if candidates is not None:
+        try:
+            pickle.dumps(candidates)
+        except Exception:
+            return None
+    options: dict[str, Any] = {name: getattr(settings, name) for name in REBUILD_OPTIONS}
+    options["argument_overrides"] = {key: dict(values) for key, values in settings.argument_overrides.items()}
+    return RunSpec(str(start), os.getcwd(), options, tuple(services.env.items()), str(services.cwd), candidates, run_digest(prepared))
+
+
+def rebuild_run(spec: RunSpec) -> tuple[ActivePlan, ProjectContext]:
+    """
+        Rebuild, in a `forkserver` worker of the pool, the plan and the project context of a check (`prepare_run`
+        and `project_context`, the code of `check_project`), without cache.
+
+        Parameters
+        ----------
+        spec : RunSpec
+            The run.
+
+        Returns
+        ----------
+        tuple[ActivePlan, ProjectContext]
+            The plan and the project.
+
+        Raises
+        ----------
+        PoolRebuildError
+            The files or the configuration on disk differ from those of the checking process.
+        JccsError
+            Loading the configuration, the addons or the rules failed.
+    """
+    services: Services = Services(sys.stdin, sys.stdout, sys.stderr, MappingProxyType(dict(spec.env)), Path(spec.services_cwd), spec.candidates)
+    settings: CheckOptions = CheckOptions(**spec.options, create_project_directory=False, services=services)
+    prepared: PreparedRun = prepare_run(Path(spec.start), settings)
+    if run_digest(prepared) != spec.digest:
+        raise PoolRebuildError("the project changed on disk since the check started")
+    project, _ = project_context(prepared, None, None)
+    return prepared.plan, project
+
+
 def check_project(start: Path, options: CheckOptions | None = None) -> CheckReport:
     """
         Check a project end to end: find the root, create `.JCCS` if needed, load the config and the rules,
         load every project file in memory (project context), run the active rules on the files to analyse and
         compute the outcome. With a result cache (`resolve_cache_directory`), unchanged files reuse their cached
         lexical names, facts and diagnostics and are not parsed; the result is the same as without the cache
-        (plan 09, sections 6 and 8). A `--stdin` buffer never writes the cache.
+        (plan 09, sections 6 and 8). A `--stdin` buffer never writes the cache. With a pool whose workers start from
+        the forkserver of `jccs ui` (`pool.pool_start`), the workers rebuild the run with `rebuild_run`.
 
         Parameters
         ----------
@@ -642,59 +1041,48 @@ def check_project(start: Path, options: CheckOptions | None = None) -> CheckRepo
     """
     settings: CheckOptions = options or CheckOptions()
     watch: _Stopwatch = _Stopwatch()
-    if not start.is_dir():
-        raise ProjectEnvironmentError(f"Project directory '{start}' does not exist.")
-    root: Path = find_project_root(start)
-    builtin: RuleCatalog = RuleCatalog.load()
-    directory: Path | None
-    if settings.create_project_directory:
-        directory = ensure_project_directory(root, builtin.rules.values())
-    else:
-        existing: Path = root / PROJECT_DIRECTORY_NAME
-        directory = existing if existing.is_dir() else None
-    services: Any = settings.services if settings.services is not None else Services.from_process()
-    config_file: Path | None = resolve_config_argument(settings.config_file) if settings.config_file is not None else None
-    config: ProjectConfig
-    addons: AddonSet
-    config, addons = load_project_with_addons(directory, services, config_file=config_file, no_addons=settings.no_addons)
-    languages: CheckedLanguages = checked_languages(config, addons, disabled_reason(services.env, settings.no_addons, addons))
-    custom: Path | None = config.custom_rules_directory
-    catalog: RuleCatalog = RuleCatalog.load([custom] if custom is not None and custom.is_dir() else [], custom_prefix=config.custom_prefix, addons=addons)
-    config = with_ruleset_flags(config, catalog, settings.rulesets)
-    plan: ActivePlan = build_plan(catalog, config, only=settings.only, argument_overrides=settings.argument_overrides, primitives=addons.primitives,
-                                  languages=languages.checked)
-    if not plan.rules and not plan.dormant:
-        raise ProjectConfigError("No active rule.", "Check the [rules] selection of the config and --only.", path=config.source)
-    watch.lap("configure")
-    exclude: tuple[str, ...] = config.exclude + settings.exclude
-    include: tuple[str, ...] = config.include + settings.include
-    cache_directory: Path | None = resolve_cache_directory(root, config, settings)
-    paths: list[str] = _without_caches(root, discover_files(root, exclude=exclude, use_gitignore=config.use_gitignore), (config.cache_directory(root), cache_directory))
-    loaded: LoadedFiles = load_files(root, paths, max_file_size=config.max_file_size)
-    contents: dict[str, bytes] = dict(loaded.contents)
-    buffered: str | None = None
-    if settings.buffer is not None:
-        buffered = _relative_file(root, settings.buffer[0])
-        contents[buffered] = settings.buffer[1]
-    watch.lap("discover")
-    skipped: dict[str, str] = {path: reason for path, reason in loaded.skipped.items() if path != buffered}
-    registry: Any = addons.languages if len(addons) else None
-    project_files: Mapping[str, str] | None = read_project_files(root, registry.project_files(languages.checked)) if registry is not None else None
-    store, problem = open_cache(cache_directory, writable=settings.buffer is None, addons=addons)
+    prepared: PreparedRun = prepare_run(start, settings, watch)
+    root: Path = prepared.root
+    config: ProjectConfig = prepared.config
+    languages: CheckedLanguages = prepared.languages
+    contents: dict[str, bytes] = prepared.contents
+    buffered: str | None = prepared.buffered
+    skipped: dict[str, str] = prepared.skipped
+    registry: Any = prepared.registry
+    cache_directory: Path | None = prepared.cache_directory
+    plan: ActivePlan = prepared.plan
+    store, problem = open_cache(cache_directory, writable=settings.buffer is None, addons=prepared.addons)
     statistics: CacheStatistics = CacheStatistics(cache_directory, problem=problem)
     try:
-        context: dict[str, Any] = {"languages": registry, "checked": languages.checked, "file_kinds": config.files,
-                                   "addon_settings": config.addon_settings, "project_files": project_files}
-        cached: CachedProject | None = load_project(contents, root=str(root), skipped=skipped, store=store, **context) if store is not None else None
-        project: ProjectContext = cached.project if cached is not None else build_project_context(contents, root=str(root), skipped=skipped, **context)
+        workers: int = 1
+        if buffered is None and (settings.on_forecast is not None or settings.parallel is None):
+            analysed_paths: list[str] = _analysed_files(root, (path for path in contents if path not in skipped), settings, prepared.include, None)
+            language_paths: list[str] = _language_files(analysed_paths, contents, registry, languages.checked, config.files)
+            forecast: RunForecast = _forecast(root, language_paths, contents, store)
+            if settings.on_forecast is not None:
+                settings.on_forecast(forecast)
+            workers = resolve_workers(settings.parallel, estimate_run(forecast).seconds, len(language_paths))
+        elif buffered is None:
+            workers = resolve_workers(settings.parallel, 0.0, 0)
+        rebuild: RunSpec | None = None
+        if workers > 1 and pool_start() is PoolStart.FORKSERVER:
+            rebuild = run_spec(start, settings, prepared)
+            if rebuild is None:
+                workers = 1
+        step: StepCallback | None = None
+        if settings.on_progress is not None:
+            report_step: Callable[[CheckProgress], None] = settings.on_progress
+            step = lambda name, done, total: report_step(CheckProgress(name, done, total))  # noqa: E731
+        project, cached = project_context(prepared, store, step)
         watch.lap("analyze")
-        analysed: list[str] = _analysed_files(root, project, settings, include, buffered)
+        analysed: list[str] = _analysed_files(root, project.files, settings, prepared.include, buffered)
+        on_file: Callable[[Sequence[str]], None] | None = _checking_progress(step, project, analysed) if step is not None else None
         result: RunResult
         hits: int = 0
         if store is not None and cached is not None:
-            result, hits = run_with_cache(plan, cached, analysed, store, analysis_settings(config, languages.checked))
+            result, hits = run_with_cache(plan, cached, analysed, store, analysis_settings(config, languages.checked), on_file, workers, rebuild)
         else:
-            result = run_plan(plan, project, analysed)
+            result = run_plan(plan, project, analysed, on_file, workers, rebuild)
     finally:
         if store is not None:
             store.close()
@@ -707,5 +1095,5 @@ def check_project(start: Path, options: CheckOptions | None = None) -> CheckRepo
     max_errors: int = config.max_errors if settings.max_errors is None else settings.max_errors
     strict: bool = config.strict_heuristics if settings.strict_heuristics is None else settings.strict_heuristics
     outcome: Outcome = describe_outcome(result.diagnostics, fail_on=fail_on, max_errors=max_errors, strict_heuristics=strict, limits=config.limits)
-    return CheckReport(root, config, catalog, plan, project, result, outcome, fail_on, max_errors, strict, MappingProxyType(watch.phases), cache=statistics,
-                       addons=addons, languages=languages, unchecked_files=MappingProxyType(_unchecked_files(paths, languages)))
+    return CheckReport(root, config, prepared.catalog, plan, project, result, outcome, fail_on, max_errors, strict, MappingProxyType(watch.phases), cache=statistics,
+                       addons=prepared.addons, languages=languages, unchecked_files=MappingProxyType(_unchecked_files(prepared.paths, languages)), workers=workers)

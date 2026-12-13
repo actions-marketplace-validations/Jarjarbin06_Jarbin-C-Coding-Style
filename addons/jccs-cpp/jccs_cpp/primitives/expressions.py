@@ -11,12 +11,13 @@ from typing import Any
 
 from jccs_api.analysis import SourceFile
 from jccs_api.primitives import ArgumentSpec, ArgumentType, CheckRun, Finding, Layer, Primitive, ProjectView, project_view, token_finding
+from jccs_cpp.constants import ADDON_NAME, DETAIL, DETAIL_MESSAGE, INCLUDE_GROUPS, LANGUAGES, NON_IDENTIFIER
 from jccs_cpp.facts import guard_of, paths_by_name, resolve_include, transitive_includes
 from jccs_cpp.lexer import CppToken
 from jccs_cpp.nodes import CppNode
-from jccs_cpp.primitives.classes import DETAIL, base_name, cpp_units, finding_at, integer_value, is_header
+from jccs_cpp.primitives.classes import base_name, cpp_units, finding_at, integer_value, is_header
 from jccs_cpp.settings import project_identifier, standard_of
-from jccs_cpp.unit import CppUnit
+from jccs_cpp.unit import CppUnit, project_memo
 
 
 __all__ = [
@@ -39,15 +40,6 @@ __all__ = [
     "SwitchForm",
 ]
 
-
-# Languages of every primitive of the family.
-LANGUAGES: tuple[str, ...] = ("cpp",)
-
-# Name of the addon (`project_view(run).settings`).
-ADDON_NAME: str = "cpp"
-
-# Message of the primitives that render their own detail.
-DETAIL_MESSAGE: str = "{code}: {detail}"
 
 # Kinds of casts `cpp:cast_style` can forbid.
 CAST_KINDS: tuple[str, ...] = ("c_style", "functional_builtin", "static_cast", "const_cast", "reinterpret_cast", "dynamic_cast")
@@ -73,9 +65,6 @@ NO_RETURN_FUNCTIONS: frozenset[str] = frozenset({"exit", "abort", "terminate", "
 # Control statements whose `condition` field holds a condition.
 CONDITION_HOLDERS: frozenset[str] = frozenset({"if", "while_statement", "do_statement", "for_statement", "conditional"})
 
-# Kinds of include groups of the Google order, in their order.
-INCLUDE_GROUPS: tuple[str, ...] = ("related", "c_system", "cpp_std", "other", "project")
-
 # Readable name of each include group.
 GROUP_LABELS: Mapping[str, str] = MappingProxyType({
     "related": "related header", "c_system": "C system header", "cpp_std": "C++ standard library header",
@@ -96,9 +85,6 @@ PLACEHOLDER: re.Pattern[str] = re.compile(r"\{([A-Z]+)\}")
 
 # Placeholders `cpp:include_guard` and `cpp:macro_usage` know.
 PLACEHOLDERS: frozenset[str] = frozenset({"PROJECT", "PATH", "FILE"})
-
-# Runs of characters that cannot be part of an identifier.
-NON_IDENTIFIER: re.Pattern[str] = re.compile(r"[^A-Za-z0-9_]+")
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +202,24 @@ def _project_paths(view: ProjectView) -> frozenset[str]:
         frozenset[str]
             The paths.
     """
-    return frozenset(source.path for source in view.files(ADDON_NAME))
+    return project_memo(view, "paths", lambda: frozenset(source.path for source in view.files(ADDON_NAME)))
+
+
+def _paths_by_name(view: ProjectView) -> dict[str, tuple[str, ...]]:
+    """
+        Relative paths of the C++ files of the project by file name (`paths_by_name`), built once per run.
+
+        Parameters
+        ----------
+        view : ProjectView
+            The project.
+
+        Returns
+        ----------
+        dict[str, tuple[str, ...]]
+            Sorted paths by base name (shared: read only).
+    """
+    return project_memo(view, "paths_by_name", lambda: paths_by_name(_project_paths(view)))
 
 
 # ---------------------------------------------------------------------------
@@ -1070,7 +1073,8 @@ class SwitchForm(Primitive):
                             yield _detail(source.path, following[0][0], "implicit fallthrough into this case: end the previous case or write [[fallthrough]];")
                 if run.parameters.get("require_default") and not any(label.kind == "default" for labels, _ in sections for label in labels):
                     if enumerators is None:
-                        enumerators = self._enumerations(project_view(run))
+                        view: ProjectView = project_view(run)
+                        enumerators = project_memo(view, "enumerations", lambda: self._enumerations(view))
                     if not self._on_enumeration([label for labels, _ in sections for label in labels], enumerators):
                         yield _detail(source.path, node, "switch without a default case", name="switch")
 
@@ -1602,7 +1606,7 @@ class IncludeOrder(Primitive):
         """
         view: ProjectView = project_view(run)
         paths: frozenset[str] = _project_paths(view)
-        names: dict[str, tuple[str, ...]] = paths_by_name(paths)
+        names: dict[str, tuple[str, ...]] = _paths_by_name(view)
         order: tuple[str, ...] = tuple(run.parameters.get("groups", INCLUDE_GROUPS))
         for source, unit in cpp_units(run):
             previous: CppNode | None = None
@@ -1672,7 +1676,7 @@ class IncludeGraph(Primitive):
         forbidden: frozenset[str] = frozenset(run.parameters.get("forbidden_headers", frozenset()))
         index: Any = view.index(ADDON_NAME)
         paths: frozenset[str] = _project_paths(view)
-        names: dict[str, tuple[str, ...]] = paths_by_name(paths)
+        names: dict[str, tuple[str, ...]] = _paths_by_name(view)
         for source, unit in cpp_units(run):
             for node in _directives(unit):
                 if node.kind != "include":
@@ -1738,7 +1742,7 @@ class OwnHeader(Primitive):
         view: ProjectView = project_view(run)
         suffixes: tuple[str, ...] = tuple(run.parameters.get("header_suffixes", HEADER_SUFFIXES))
         paths: frozenset[str] = _project_paths(view)
-        names: dict[str, tuple[str, ...]] = paths_by_name(paths)
+        names: dict[str, tuple[str, ...]] = _paths_by_name(view)
         headers: dict[str, list[str]] = {}
         for path in sorted(paths):
             stem, extension = posixpath.splitext(posixpath.basename(path))

@@ -1,22 +1,24 @@
 import importlib.util
 import time
 import traceback
+from dataclasses import replace
 from importlib import metadata
 from pathlib import Path
 
 from sources.cli.context import ParsedArguments
 from sources.configs.project import (
-    GIT_MARKER,
     find_project_root,
     load_project_config,
     load_project_config_file,
     resolve_config_argument,
 )
 from sources.constants import (
+    GIT_MARKER,
     INSTALL_ROOT,
     PROGRAM_NAME,
     PROJECT_DIRECTORY_NAME,
     UI_DEPENDENCIES,
+    UI_EXTRA_MODULE,
 )
 from sources.enums import ExitCode, UiScreen
 from sources.errors.base import JccsError, error_message
@@ -27,9 +29,6 @@ from sources.services import Services
 
 # Terminal types that cannot draw a full-screen application (ui/10 E2, UIE-05).
 DUMB_TERMINALS: frozenset[str] = frozenset({"", "dumb"})
-
-# Name of the optional package `jccs ui` needs.
-UI_PACKAGE: str = "textual"
 
 
 
@@ -43,20 +42,18 @@ def install_command() -> str:
         str
             The command.
     """
+    from sources.constants import INSTALLER_PIP, INSTALLER_PIPX, INSTALLER_UV
     from sources.integrations.update.installers import (
-        INSTALLER_PIP,
-        INSTALLER_PIPX,
-        INSTALLER_UV,
         METHOD_GIT,
         detect_install,
     )
     from sources.utils.build_info import collect_build_info
 
-    pin: str = UI_DEPENDENCIES[UI_PACKAGE]
+    pin: str = UI_DEPENDENCIES[UI_EXTRA_MODULE]
     try:
         target = detect_install(collect_build_info().source, INSTALL_ROOT)
     except (OSError, ValueError):
-        return f"pipx inject jarbin-c-coding-style {UI_PACKAGE}=={pin}"
+        return f"pipx inject jarbin-c-coding-style {UI_EXTRA_MODULE}=={pin}"
     if target.method == METHOD_GIT:
         return f"uv sync --extra ui (in {target.location})"
     if target.installer == INSTALLER_UV:
@@ -64,8 +61,8 @@ def install_command() -> str:
     if target.installer == INSTALLER_PIP:
         return "python -m pip install \"jarbin-c-coding-style[ui]\""
     if target.installer == INSTALLER_PIPX:
-        return f"pipx inject jarbin-c-coding-style {UI_PACKAGE}=={pin}"
-    return f"pipx inject jarbin-c-coding-style {UI_PACKAGE}=={pin}"
+        return f"pipx inject jarbin-c-coding-style {UI_EXTRA_MODULE}=={pin}"
+    return f"pipx inject jarbin-c-coding-style {UI_EXTRA_MODULE}=={pin}"
 
 
 def _check_terminal(services: Services) -> None:
@@ -115,11 +112,11 @@ def _check_textual(services: Services) -> str | None:
         UiUnavailableError
             Textual is not installed.
     """
-    if importlib.util.find_spec(UI_PACKAGE) is None:
+    if importlib.util.find_spec(UI_EXTRA_MODULE) is None:
         raise UiUnavailableError("jccs ui needs the optional package textual.", install_command())
-    pin: str = UI_DEPENDENCIES[UI_PACKAGE]
+    pin: str = UI_DEPENDENCIES[UI_EXTRA_MODULE]
     try:
-        installed: str = metadata.version(UI_PACKAGE)
+        installed: str = metadata.version(UI_EXTRA_MODULE)
     except metadata.PackageNotFoundError:
         return None
     if installed == pin:
@@ -249,6 +246,39 @@ def _crash_log(services: Services, text: str) -> Path | None:
     return None
 
 
+def start_check_workers(services: Services) -> str | None:
+    """
+        Start the forkserver of the check workers of the UI (plan 26, section 5.3), before Textual starts its
+        threads: it imports the JCCS modules of FORKSERVER_PRELOAD and the manifests of the installed addons (none
+        with JCCS_DISABLE_ADDONS), so the UI checks never fork from a job thread. Without it, the UI checks run
+        serial.
+
+        Parameters
+        ----------
+        services : Services
+            Process seams (environment of the addon discovery).
+
+        Returns
+        ----------
+        str | None
+            None when the server runs, else the warning the UI shows at start.
+    """
+    from sources.addons.discovery import addons_disabled
+    from sources.constants import FORKSERVER_PRELOAD
+    from sources.engine.pool import start_forkserver
+
+    modules: list[str] = list(FORKSERVER_PRELOAD)
+    if not addons_disabled(services.env):
+        try:
+            modules.extend(candidate.module for candidate in services.candidates() if candidate.problem is None)
+        except Exception:
+            pass
+    problem: str | None = start_forkserver(modules)
+    if problem is None:
+        return None
+    return f"Checks run on one core: the check workers could not start ({problem})."
+
+
 def run_ui(arguments: ParsedArguments, services: Services) -> ExitCode:
     """
         `jccs ui`: run the start-up checks of plan 17 section 10 (extended by ui/10 UIE-04 and UIE-05), then the
@@ -317,12 +347,12 @@ def run_ui(arguments: ParsedArguments, services: Services) -> ExitCode:
         rulesets=rulesets,
     )
     if arguments.value("no_addons"):
-        from dataclasses import replace
         from types import MappingProxyType
 
-        from sources.addons.discovery import DISABLE_ADDONS_VARIABLE
+        from sources.constants import DISABLE_ADDONS_VARIABLE
 
         services = replace(services, env=MappingProxyType({**services.env, DISABLE_ADDONS_VARIABLE: "1"}))
+    options = replace(options, pool_warning=start_check_workers(services))
     try:
         return run_app(options, services)
     except Exception:

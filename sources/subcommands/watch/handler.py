@@ -16,6 +16,7 @@ from sources.configs.project import (
     resolve_config_argument,
 )
 from sources.constants import (
+    CONFIG_FILE_NAME,
     GLOBAL_CONFIG_FILE_NAME,
     LEVEL_NORMAL,
     LEVEL_SILENT,
@@ -28,6 +29,7 @@ from sources.constants import (
 from sources.engine.api import CheckOptions
 from sources.enums import ExitCode, GroupBy, NotifyOn, OutputFormat, SeverityLevel
 from sources.errors.base import JccsError, error_message
+from sources.errors.control import WatchStopped
 from sources.errors.environment import ProjectEnvironmentError
 from sources.errors.usage import ConflictingFlagsError, UsageError
 from sources.insights.store import global_directory
@@ -41,12 +43,6 @@ from sources.watch.poller import Poller
 from sources.watch.screen import Screen
 from sources.watch.session import WatchSession, WatchSettings
 
-
-class WatchStopped(Exception):
-    """
-        Raised by the SIGTERM handler to leave the loop of `jccs watch` (exit 0, WATCH-06). Never reaches the user.
-        (Exception -> WatchStopped)
-    """
 
 
 def _reject(flags: CommandArguments) -> None:
@@ -274,6 +270,7 @@ def options_builder(arguments: ParsedArguments, services: Services) -> Callable[
     targets: tuple[Path, ...] = tuple(services.cwd / Path(operand) for operand in arguments.operands)
     use_cache: bool | None = False if flags["no_cache"].is_called else True if flags["cache"].is_called else None
     cache_directory: Path | None = services.cwd / Path(flags["cache"].value) if flags["cache"].is_called else None
+    parallel: int | None = flags["parallel"].value
 
     def build() -> CheckOptions:
         """
@@ -308,6 +305,7 @@ def options_builder(arguments: ParsedArguments, services: Services) -> Callable[
             cache_directory=cache_directory,
             rulesets=tuple(flags["ruleset"].value),
             no_addons=bool(arguments.value("no_addons")),
+            parallel=parallel,
             services=services,
         )
 
@@ -368,7 +366,7 @@ def build_poller(root: Path, targets: tuple[Path, ...], exclude: tuple[str, ...]
         Poller
             The poller.
     """
-    inputs: list[Path] = [Path(config.source) if config.source else root / PROJECT_DIRECTORY_NAME / ".jccs.ini", root / ".gitignore"]
+    inputs: list[Path] = [Path(config.source) if config.source else root / PROJECT_DIRECTORY_NAME / CONFIG_FILE_NAME, root / ".gitignore"]
     try:
         home: Path | None = global_directory(services.env)
     except JccsError:

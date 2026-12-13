@@ -4,7 +4,7 @@ Code:    .gitignore, .pre-commit-hooks.yaml, .python-version, action.yml, CHANGE
          VERSION, addons/
 Plans:   devs/plans/10-integrations.md, devs/plans/12-distribution-and-maintenance.md, devs/plans/17-terminal-ui.md,
          devs/plans/19-public-api.md, devs/plans/18-addon-system.md
-Checked: 2026-12-11
+Checked: 2026-12-12
 
 The files at the root of the repository that are not code: project metadata, build and install entry points,
 integration definitions and version records.
@@ -24,13 +24,16 @@ integration definitions and version records.
 | `addons/`                | Official addons, each its own distribution (§10)      | `make tests-addons`, JCCS tests (fixtures)     |
 
 `.github/workflows/codeql.yml` (CodeQL analysis of this repository) is not part of JCCS and is not documented here.
+`.github/workflows/tests.yml` runs `make tests tests-addons` (Python 3.12 through `uv`, zsh and fish installed for
+the completion tests) on every pull request to `main` and on each push to it; one failing or erroring test fails the
+job, and a new push cancels the previous run.
 
 ## 2. pyproject.toml
 
 | Key                                | Value                                                     | Kept in sync with                                        |
 |------------------------------------|-----------------------------------------------------------|----------------------------------------------------------|
 | `project.name`                     | `jarbin-c-coding-style`                                   | `sources/constants.py:DISTRIBUTION_NAME`                 |
-| `project.version`                  | `3.0.0`                                                   | `sources/constants.py:PROGRAM_VERSION`, `VERSION`        |
+| `project.version`                  | `3.3.0`                                                   | `sources/constants.py:PROGRAM_VERSION`, `VERSION`        |
 | `project.authors`                  | name and email                                            | `sources/constants.py:PROGRAM_AUTHOR`, `PROGRAM_CONTACT` |
 | `project.requires-python`          | `>=3.12`                                                  | `sources/constants.py:MINIMUM_PYTHON`, `.python-version` |
 | `project.license`                  | `GPL-3.0-or-later`                                        | `sources/constants.py:PROGRAM_LICENSE`, `LICENSE`        |
@@ -120,7 +123,7 @@ without it, the API major follows the JCCS major and the revision is unknown. Wr
 
 ## 6. VERSION
 
-One line, the version as a tag name (`v3.0.0`). No code, script or test reads it; it records the current version for
+One line, the version as a tag name (`v3.3.0`). No code, script or test reads it; it records the current version for
 people and future release tooling.
 
 ## 7. .gitignore
@@ -195,7 +198,7 @@ addons/
 
 - JCCS tests read these folders through `sources/addons/testing.py:fixture_addons` (`devs/docs/sources/addons.md`
   §3.8); a developer uses one with `JCCS_ADDON_PATH=addons/jccs-sample`.
-- `jccs-sample` depends on `jarbin-c-coding-style>=3.0,<4`, which the checkout (3.0.0) satisfies. The opt-in
+- `jccs-sample` depends on `jarbin-c-coding-style>=3.0,<4`, which the checkout (3.3.0) satisfies. The opt-in
   install test installs it offline with `--no-deps --target` (`devs/docs/tests.md` §5.11). `JCCS_ADDON_PATH` and the
   fixtures never check the dependency.
 - `uv build` of an addon folder writes `dist/` there unless `--out-dir` is given.

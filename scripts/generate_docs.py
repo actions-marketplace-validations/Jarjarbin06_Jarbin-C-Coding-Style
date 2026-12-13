@@ -34,10 +34,11 @@ sys.path.insert(0, str(REPOSITORY))
 from sources.cli.arguments import CommandSpec, FlagSpec  # noqa: E402
 from sources.cli.help import render_usage  # noqa: E402
 from sources.cli.parser import ArgumentParser  # noqa: E402
-from sources.constants import PROGRAM_NAME, ROOT_COMMAND, UNAVAILABLE_FLAGS
-from sources.docs.markdown import GENERATED_MARKER, GenerationError, Page, code, fenced, page, table, wrap  # noqa: E402
+from sources.constants import GENERATED_MARKER, PROGRAM_NAME, ROOT_COMMAND, UNAVAILABLE_FLAGS
+from sources.docs.markdown import Page, code, fenced, page, table, wrap  # noqa: E402
 from sources.docs.rules import FIRST_VERSION, category_page_content, rules_index, ruleset_index, set_categories  # noqa: E402
 from sources.enums import ExitCode, RepeatPolicy  # noqa: E402
+from sources.errors.internal import GenerationError  # noqa: E402
 from sources.explain.links import heading_anchor as anchor  # noqa: E402
 from sources.rules.catalog import RuleCatalog  # noqa: E402
 from sources.rules.definition import RuleDefinition  # noqa: E402
@@ -66,6 +67,7 @@ GLOBAL_PAGE: str = "global"
 DEFAULT_TEXTS: dict[tuple[str, str], str] = {
     ("check", "output"): "stdout",
     ("check", "parallel"): "auto",
+    ("watch", "parallel"): "auto",
     ("init", "gitignore"): "on",
     ("check", "max_annotations"): "all",
     ("check", "config"): "auto",
@@ -126,7 +128,9 @@ EXAMPLE_OVERRIDES: dict[tuple[str, str], str] = {
     ("score", "badge"): "jccs score --badge docs/coding-style.svg",
     ("doctor", "only"): "jccs doctor --only shell --only project",
     ("doctor", "yes"): "jccs doctor --fix -y",
+    ("check", "parallel"): "jccs check --parallel 4",
     ("watch", "cache"): "jccs watch --cache .JCCS/cache",
+    ("watch", "parallel"): "jccs watch -p 1",
     ("watch", "only"): "jccs watch -R C-F4 C-F5",
     ("watch", "format"): "jccs watch -f json",
     ("watch", "report"): "jccs watch --report html:report.html",
@@ -146,14 +150,14 @@ EXAMPLE_OVERRIDES: dict[tuple[str, str], str] = {
     ("stats", "graph"): "jccs stats --graph --by rule",
     ("explain", "no_examples"): "jccs explain C-F4 --no-examples",
     ("explain", "json"): "jccs explain C-F4 --json",
-    ("explain", "config"): "jccs explain C-F4 --config .JCCS/.jccs.ini",
+    ("explain", "config"): "jccs explain C-F4 --config .JCCS/jccs.ini",
     ("explain", "root"): "jccs explain C-F4 --root ../other-project",
     ("jccs", "clean_backups"): "jccs --clean-backups all",
     ("history", "metric"): "jccs history --graph --metric score",
     ("history", "all"): "jccs history --forget --all",
     ("history", "yes"): "jccs history --forget -y",
     ("check", "exclude"): "jccs check --exclude tests build",
-    ("check", "config"): "jccs check --config .JCCS/.jccs.ini",
+    ("check", "config"): "jccs check --config .JCCS/jccs.ini",
     ("check", "output"): "jccs check --format json --output jccs.json",
     ("check", "report"): "jccs check --report json:jccs.json --report sarif:jccs.sarif",
     ("check", "fail_on"): "jccs check --fail-on major",
@@ -182,7 +186,7 @@ EXAMPLE_OVERRIDES: dict[tuple[str, str], str] = {
     ("addons", "filter"): "jccs addons --test --filter addons/sample/selftest",
     ("addons", "output"): "jccs addons --test --format junit --output addon-tests.xml",
     ("ui", "theme"): "jccs ui --theme jccs-light",
-    ("ui", "config"): "jccs ui --config .JCCS/.jccs.ini",
+    ("ui", "config"): "jccs ui --config .JCCS/jccs.ini",
 }
 
 # Behaviour checked by the command handlers rather than declared in the specification (command, flag name).
@@ -190,9 +194,10 @@ FLAG_NOTES: dict[tuple[str, str], str] = {
     ("check", "ci"): "In GitHub Actions, it also selects `--format github` when `--format` is not given, and writes "
                      "the job summary and the step outputs.",
     ("check", "strict"): "Cannot be combined with a `--fail-on` level other than `info`.",
-    ("check", "min_severity"): "A diagnostic that counts toward failure is never hidden: when `--fail-on` is lower, "
-                               "it is the minimum. Internal `jccs/` diagnostics are never hidden. The summary line "
-                               "gives the number of hidden diagnostics, and the exit code does not change.",
+    ("check", "min_severity"): "Diagnostics that count toward failure are hidden too when they are below it; internal "
+                               "`jccs/` diagnostics are never hidden. The summary line gives the number of hidden "
+                               "diagnostics and how many of them count (`Hidden: 26 below major (19 counted)`); the "
+                               "verdict and the exit code do not change.",
     ("check", "diff"): "Only with the `text` format; use `--report` for a machine-readable report next to the diff.",
     ("check", "extreme_silent"): "With a format other than `text`, the report needs `--output`.",
 }
@@ -214,7 +219,7 @@ EXIT_MEANINGS: dict[ExitCode, str] = {
 EXIT_MEANING_OVERRIDES: dict[tuple[str, ExitCode], str] = {
     ("check", ExitCode.OK): "No failing finding",
     ("check", ExitCode.INTERNAL): "A check or JCCS crashed",
-    ("test", ExitCode.OK): "Every test passed",
+    ("test", ExitCode.OK): "Every test passed or was skipped",
     ("test", ExitCode.FINDINGS): "At least one test failed",
     ("update", ExitCode.OK): "Up to date, or the update succeeded",
     ("score", ExitCode.FINDINGS): "The score is below --fail-under",

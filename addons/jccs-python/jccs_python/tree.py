@@ -13,11 +13,13 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from jccs_python.tokens import TRIVIA_KINDS, RawToken
+from jccs_python.constants import CLOSING_BRACKETS, ERROR_KIND, FUNCTION_CLASSES, LAYOUT_KINDS, OPENING_BRACKETS
+from jccs_python.tokens import RawToken
 
 
 __all__ = [
     "NODE_KINDS",
+    "FileNode",
     "ParseIssue",
     "PythonNode",
     "TreeResult",
@@ -53,27 +55,12 @@ FIELD_CLASSES: tuple[type, ...] = (ast.expr_context, ast.boolop, ast.operator, a
 # `ast` classes that are asynchronous variants (field `async = True`).
 ASYNC_CLASSES: tuple[type, ...] = (ast.AsyncFunctionDef, ast.AsyncFor, ast.AsyncWith)
 
-# `ast` classes of function definitions.
-FUNCTION_CLASSES: tuple[type, ...] = (ast.FunctionDef, ast.AsyncFunctionDef)
-
-# Kinds of the tokens a node never starts or ends on (layout and markers).
-LAYOUT_KINDS: frozenset[str] = TRIVIA_KINDS | {"newline", "indent", "dedent"}
-
 # Words that continue the statement above them at column 0: no chunk starts on them.
 CONTINUATION_WORDS: frozenset[str] = frozenset({"else", "elif", "except", "finally", "case"})
-
-# Closing brackets: a line starting with one continues the statement above it.
-CLOSING_BRACKETS: frozenset[str] = frozenset({")", "]", "}"})
-
-# Opening brackets, for the bracket depth of the chunk cutter.
-OPENING_BRACKETS: frozenset[str] = frozenset({"(", "[", "{"})
 
 # Keywords that start a statement at column 0 even inside an unclosed bracket (the bracket is then broken).
 STATEMENT_KEYWORDS: frozenset[str] = frozenset({"def", "class", "import", "from", "if", "for", "while", "with", "try", "async", "return",
                                                "global", "nonlocal", "del", "pass", "raise", "assert", "@"})
-
-# Kind of the node of a chunk that does not parse.
-ERROR_KIND: str = "error"
 
 # Kind of the expression statement holding a docstring.
 DOCSTRING_KIND: str = "docstring"
@@ -321,6 +308,42 @@ class PythonNode:
             if node.kind in kinds:
                 return node
         return None
+
+
+class FileNode(PythonNode):
+    """
+        The `file` node built by `build_tree`: a `PythonNode` that also keeps the `ast` module of the whole file, so
+        the code primitives reuse it instead of parsing the file again (plan 26, SPEED-01).
+        (PythonNode)
+
+        Attributes
+        ----------
+        module : ast.Module | None
+            The module when the whole file parses, else None (the tree is then built chunk by chunk).
+    """
+
+    __slots__ = ("module",)
+
+    def __init__(self, first: Any, last: Any, module: ast.Module | None = None) -> None:
+        """
+            Create the `file` node without children.
+
+            Parameters
+            ----------
+            first : Any
+                First token (an index while the tree is built).
+            last : Any
+                Last token (an index while the tree is built).
+            module : ast.Module | None
+                The module of the whole file, or None.
+
+            Returns
+            ----------
+            None
+                Nothing.
+        """
+        super().__init__("file", first, last)
+        self.module: ast.Module | None = module
 
 
 @dataclass(frozen=True, slots=True)
@@ -1042,11 +1065,12 @@ def build_tree(text: str, raw: Sequence[RawToken], rows: Sequence[int], target: 
     locator: _Locator = _Locator(text, rows, raw)
     builder: _Builder = _Builder(locator, raw)
     first, last = _file_span(raw)
-    root: PythonNode = PythonNode("file", first, last)
+    root: FileNode = FileNode(first, last)
     issues: list[ParseIssue] = []
     whole: ast.Module | BaseException = _parse(text, target)
     if isinstance(whole, ast.Module):
         builder.add_module(whole, root, 0, True)
+        root.module = whole
     else:
         starts: list[tuple[int, bool]] = chunk_starts(text, raw, rows)
         strong: list[int] = [index for index, is_strong in starts if is_strong]
